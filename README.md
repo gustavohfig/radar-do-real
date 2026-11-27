@@ -28,8 +28,12 @@ Ingestão completa (BCB SGS, Focus, FRED e Yahoo Finance → `data/bronze/` e Du
 Testes:
 
 ```bash
-.venv/Scripts/python.exe -m pytest tests -m "not network"   # testes de unidade, sem rede
-.venv/Scripts/python.exe -m pytest tests -m network         # integração: chama a API real do BCB
+.venv/Scripts/python.exe -m pytest              # só testes de unidade, sem rede (padrão do pytest.ini)
+.venv/Scripts/python.exe -m pytest -m network    # integração: chama as APIs reais (BCB, Focus, FRED, Yahoo)
 ```
+
+O `pytest.ini` define `testpaths = tests` e `addopts = -m "not network"`. Um `-m` na linha de comando
+sobrescreve o padrão (vale o último `-m`). Evite rodar os testes de rede em sequência: o BCB tem WAF que
+bloqueia rajadas de requisições.
 
 No Linux/macOS, troque `.venv/Scripts/python.exe` por `.venv/bin/python`.

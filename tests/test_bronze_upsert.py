@@ -9,7 +9,16 @@ import pandas as pd
 import pytest
 
 from ingestion import bronze_upsert
-from ingestion.bronze_upsert import UpsertCounts, relative_source, stamp_frame, upsert_frame
+from ingestion.bronze_upsert import (
+    DuplicateKeyError,
+    UpsertCounts,
+    check_unique_keys,
+    relative_source,
+    run_in_transaction,
+    stamp_frame,
+    upsert_frame,
+    upsert_rows,
+)
 from ingestion.common import PROJECT_ROOT
 
 TABLE = "bronze.t"
@@ -111,12 +120,10 @@ def test_failure_midway_rolls_back_and_leaves_table_intact(con):
     assert upsert_frame(con, TABLE, frame([("Z", date(2026, 1, 1), 1.0, "1")]), KEY, "raw") == UpsertCounts(1, 0, 0)
 
 
-@pytest.mark.xfail(strict=True, reason="reviewer finding: DuckDB 2.0.1 silently keeps the FIRST duplicate "
-                   "and counts both as inserted; upsert_frame does not enforce its dedup precondition")
 def test_duplicate_keys_in_frame_fail_without_partial_write(con):
-    """Precondition: frame deduplicated on the key. If violated, it should fail loudly."""
+    """Precondition: frame deduplicated on the key. If violated, it fails loudly before writing."""
     dup = frame([("A", date(2026, 1, 1), 1.0, "1"), ("A", date(2026, 1, 1), 2.0, "2")])
-    with pytest.raises(duckdb.Error):
+    with pytest.raises(DuplicateKeyError, match=r"1 duplicate key\(s\)"):
         upsert_frame(con, TABLE, dup, KEY, "raw")
     assert table_rows(con) == []
 
@@ -138,3 +145,170 @@ def test_stamp_frame_adds_lineage_naive_utc():
     assert f.loc[0, "loaded_at"] == pd.Timestamp("2026-11-27 01:00")
     assert relative_source(path) == "data/bronze/x/f.json"
     assert bronze_upsert.PROJECT_ROOT == PROJECT_ROOT
+
+
+# ---- Phase 3 review fixes: duplicates, transactions, error masking -------------------
+
+INSERT_A = f"INSERT INTO {TABLE} VALUES ('A', DATE '2026-01-01', 1, '1', 'f', TIMESTAMP '2026-01-01')"
+
+
+class SpyConnection:
+    """Wraps a DuckDB connection: records SQL and fails on statements starting with `fail_on`."""
+
+    def __init__(self, con, fail_on: str | None = None, error: Exception | None = None) -> None:
+        self._con = con
+        self.fail_on = fail_on
+        self.error = error or duckdb.ConnectionException("connection lost")
+        self.sql: list[str] = []
+
+    def execute(self, sql, *args, **kwargs):
+        self.sql.append(" ".join(sql.split()))
+        if self.fail_on and self.sql[-1].startswith(self.fail_on):
+            raise self.error
+        return self._con.execute(sql, *args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._con, name)
+
+
+def no_open_transaction(con) -> bool:
+    try:
+        con.execute("BEGIN TRANSACTION")
+    except duckdb.TransactionException:
+        return False
+    con.execute("ROLLBACK")
+    return True
+
+
+def test_duplicate_key_error_is_value_error_and_duckdb_error():
+    assert issubclass(DuplicateKeyError, ValueError)
+    assert issubclass(DuplicateKeyError, duckdb.IntegrityError)
+    assert issubclass(DuplicateKeyError, duckdb.Error)
+    err = DuplicateKeyError("x")
+    assert isinstance(err, ValueError) and isinstance(err, duckdb.Error)
+    assert not isinstance(err, duckdb.ConstraintException)  # not mistaken for a DB constraint hit
+
+
+def test_check_unique_keys_message_has_count_and_sample():
+    f = frame([("A", date(2026, 1, 1), 1.0, "1")] * 3 + [("B", date(2026, 1, 1), 1.0, "1")])
+    with pytest.raises(DuplicateKeyError) as exc:
+        check_unique_keys(f, KEY)
+    assert "2 duplicate key(s)" in str(exc.value) and "'k': 'A'" in str(exc.value)
+    check_unique_keys(frame(ROWS), KEY)  # unique: no error
+    check_unique_keys(frame([]), KEY)
+
+
+def test_same_date_different_key_is_not_duplicate(con):
+    f = frame([("A", date(2026, 1, 1), 1.0, "1"), ("B", date(2026, 1, 1), 2.0, "2")])
+    assert upsert_frame(con, TABLE, f, KEY, "raw") == UpsertCounts(2, 0, 0)
+
+
+def test_upsert_frame_duplicates_fail_before_begin(con):
+    spy = SpyConnection(con)
+    dup = frame([("A", date(2026, 1, 1), 1.0, "1"), ("A", date(2026, 1, 1), 2.0, "2")])
+    with pytest.raises(DuplicateKeyError):
+        upsert_frame(spy, TABLE, dup, KEY, "raw")
+    assert spy.sql == []  # nothing sent to DuckDB, not even BEGIN
+
+
+def test_upsert_rows_direct_with_duplicates_raises_and_writes_nothing(con):
+    upsert_frame(con, TABLE, frame(ROWS), KEY, "raw")
+    before = table_rows(con)
+    dup = frame([("Z", date(2026, 1, 1), 1.0, "1"), ("Z", date(2026, 1, 1), 2.0, "2")], "f2.json", T2)
+    with pytest.raises(DuplicateKeyError):
+        upsert_rows(con, TABLE, dup, KEY, "raw")
+    assert table_rows(con) == before
+    with pytest.raises(duckdb.CatalogException):  # the check runs before register()
+        con.execute("SELECT * FROM incoming")
+
+
+def test_upsert_rows_has_no_transaction_of_its_own(con):
+    """The caller owns the transaction: its ROLLBACK undoes what upsert_rows wrote."""
+    spy = SpyConnection(con)
+    spy.execute("BEGIN TRANSACTION")
+    assert upsert_rows(spy, TABLE, frame(ROWS), KEY, "raw") == UpsertCounts(3, 0, 0)
+    spy.execute("ROLLBACK")
+    assert not any(s.startswith(("BEGIN", "COMMIT", "ROLLBACK")) for s in spy.sql[1:-1])
+    assert table_rows(con) == []
+
+
+def test_upsert_rows_counts_match_upsert_frame(con):
+    upsert_rows(con, TABLE, frame(ROWS), KEY, "raw")
+    changed = [ROWS[0], ("A", date(2026, 1, 2), 2.5, "2.5"), ("C", date(2026, 1, 1), 9.0, "9.0")]
+    assert upsert_rows(con, TABLE, frame(changed, "f2.json", T2), KEY, "raw") == UpsertCounts(1, 1, 1)
+
+
+def test_run_in_transaction_commits_and_returns_result(con):
+    def fn():
+        con.execute(INSERT_A)
+        return 42
+
+    assert run_in_transaction(con, fn) == 42
+    assert len(table_rows(con)) == 1 and no_open_transaction(con)
+
+
+def test_rollback_failure_logged_and_original_error_propagates(con, caplog):
+    spy = SpyConnection(con, fail_on="ROLLBACK")
+
+    def fn():
+        spy.execute(INSERT_A)
+        raise ValueError("original failure")
+
+    with caplog.at_level("ERROR", logger="ingestion.bronze_upsert"):
+        with pytest.raises(ValueError, match="original failure") as exc:
+            run_in_transaction(spy, fn)
+    assert not isinstance(exc.value, duckdb.ConnectionException)
+    assert "ROLLBACK failed" in caplog.text
+    assert "connection lost" in caplog.text  # the rollback error is in the logged traceback
+    con.execute("ROLLBACK")  # the spy blocked it; clean up the real connection
+    assert table_rows(con) == []
+
+
+def test_drop_view_failure_does_not_mask_original_error(con, caplog):
+    spy = SpyConnection(con, fail_on="DROP VIEW")
+    bad = frame([("Z", date(2026, 1, 1), 1.0, "1")])
+    bad.loc[0, "source_file"] = None  # NOT NULL violation inside the INSERT
+    with caplog.at_level("WARNING", logger="ingestion.bronze_upsert"):
+        with pytest.raises(duckdb.ConstraintException):
+            upsert_frame(spy, TABLE, bad, KEY, "raw")
+    assert "could not drop the temporary view 'incoming'" in caplog.text
+    assert table_rows(con) == [] and no_open_transaction(con)
+
+
+def test_drop_view_failure_after_success_still_commits(con, caplog):
+    spy = SpyConnection(con, fail_on="DROP VIEW")
+    with caplog.at_level("WARNING", logger="ingestion.bronze_upsert"):
+        assert upsert_frame(spy, TABLE, frame(ROWS), KEY, "raw") == UpsertCounts(3, 0, 0)
+    assert "could not drop" in caplog.text
+    assert len(table_rows(con)) == 3 and no_open_transaction(con)
+
+
+def test_keyboard_interrupt_rolls_back_and_is_reraised(con):
+    def fn():
+        con.execute(INSERT_A)
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        run_in_transaction(con, fn)
+    assert table_rows(con) == [] and no_open_transaction(con)
+
+
+def test_keyboard_interrupt_with_failing_rollback_is_still_keyboard_interrupt(con, caplog):
+    spy = SpyConnection(con, fail_on="ROLLBACK")
+
+    def fn():
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        run_in_transaction(spy, fn)
+    assert "ROLLBACK failed" in caplog.text
+    con.execute("ROLLBACK")
+
+
+def test_relative_source_and_stamp_frame_accept_root(tmp_path):
+    path = tmp_path / "data" / "bronze" / "x" / "f.json"
+    assert relative_source(path, tmp_path) == "data/bronze/x/f.json"
+    f = stamp_frame(pd.DataFrame({"a": [1]}), path, T1, root=tmp_path)
+    assert f.loc[0, "source_file"] == "data/bronze/x/f.json"
+    with pytest.raises(ValueError):  # outside the default root
+        relative_source(path)

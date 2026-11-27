@@ -8,9 +8,11 @@ import os
 import random
 import time
 from dataclasses import dataclass, field
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from zoneinfo import ZoneInfo
 
 import duckdb
 import requests
@@ -20,12 +22,21 @@ DATA_DIR: Path = PROJECT_ROOT / "data"
 BRONZE_DIR: Path = DATA_DIR / "bronze"
 DEFAULT_DB_PATH: Path = DATA_DIR / "radar.duckdb"
 
+# Business calendar timezone: "today" for request ranges and bronze file names is the
+# Brazilian calendar date, in every source (instants such as loaded_at stay in UTC).
+BR_TZ = ZoneInfo("America/Sao_Paulo")
+
 USER_AGENT = "radar-do-real/0.1 (+https://github.com/gustavohfig/radar-do-real)"
 
 # Query-string parameters that must never be logged or persisted.
 _SECRET_PARAMS = {"api_key", "apikey", "key", "token", "access_token"}
 
 logger = logging.getLogger(__name__)
+
+
+def today_br() -> date:
+    """Current calendar date in America/Sao_Paulo."""
+    return datetime.now(BR_TZ).date()
 
 
 def setup_logging(level: str = "INFO") -> None:

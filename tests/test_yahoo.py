@@ -263,3 +263,98 @@ def test_run_intraday_only_for_selected_tickers(monkeypatch, con):
     jobs.clear()
     yahoo.run(con, None, today=TODAY)
     assert jobs == [(t, "1d") for t in yahoo.DAILY_TICKERS] + [("USDBRL=X", "1h")]
+
+
+# ---- http_status / structured 404 -----------------------------------------------------
+
+def _requests_http_error(status: int):
+    import requests
+
+    resp = requests.Response()
+    resp.status_code = status
+    return requests.HTTPError(f"{status} Client Error", response=resp)
+
+
+def _urllib_http_error(status: int):
+    import io
+    import urllib.error
+
+    return urllib.error.HTTPError("https://x", status, "Not Found", {}, io.BytesIO(b""))
+
+
+def test_http_status_from_requests_http_error():
+    assert yahoo.http_status(_requests_http_error(404)) == 404
+    assert yahoo.http_status(_requests_http_error(503)) == 503
+
+
+def test_http_status_from_urllib_http_error():
+    assert yahoo.http_status(_urllib_http_error(404)) == 404
+
+
+@pytest.mark.parametrize("exc, expected", [
+    (Exception("HTTP Error 404: Not Found"), 404),     # text fallback
+    (Exception("HTTP Error 4040"), None),              # not a 3-digit status
+    (Exception("HTTP Error 40"), None),
+    (ConnectionError("connection reset"), None),
+    (Exception("got 404 somewhere"), None),            # only the "HTTP Error NNN" form is parsed
+])
+def test_http_status_text_and_unrelated(exc, expected):
+    assert yahoo.http_status(exc) == expected
+
+
+def test_http_status_ignores_non_http_codes():
+    import requests
+
+    class CurlLike(Exception):
+        code = 28  # curl timeout code, not an HTTP status
+
+    class BoolStatus(Exception):
+        status = True
+
+    assert yahoo.http_status(CurlLike("timeout")) is None
+    assert yahoo.http_status(BoolStatus("x")) is None
+    assert yahoo.http_status(requests.HTTPError("no response")) is None  # response=None
+
+
+def test_fetch_history_structured_404_not_retried(monkeypatch, sleeps):
+    tk = patch_ticker(monkeypatch, [_requests_http_error(404)])
+    with pytest.raises(RuntimeError, match="HTTPError"):
+        yahoo.fetch_history("NOPE", "1d", None, TODAY)
+    assert len(tk) == 1 and sleeps == []
+
+
+def test_fetch_history_structured_urllib_404_not_retried(monkeypatch, sleeps):
+    tk = patch_ticker(monkeypatch, [_urllib_http_error(404)])
+    with pytest.raises(RuntimeError):
+        yahoo.fetch_history("NOPE", "1d", None, TODAY)
+    assert len(tk) == 1 and sleeps == []
+
+
+def test_fetch_history_structured_500_is_retried(monkeypatch, sleeps):
+    h = hist(["2026-11-26"], "UTC", [1.0])
+    tk = patch_ticker(monkeypatch, [_requests_http_error(500), h])
+    out, _ = yahoo.fetch_history("X", "1d", None, TODAY)
+    assert out is h and len(tk) == 2 and len(sleeps) == 1
+
+
+def test_hide_exceptions_set_at_import_not_per_call():
+    import inspect
+
+    assert yahoo.yf.config.debug.hide_exceptions is False
+    assert "hide_exceptions" not in inspect.getsource(yahoo.fetch_history)
+
+
+def test_run_today_defaults_to_today_br(monkeypatch):
+    seen = []
+    monkeypatch.setattr(yahoo, "today_br", lambda: date(2026, 11, 26))
+    monkeypatch.setattr(yahoo, "ingest_ticker",
+                        lambda c, ticker, interval, today, full: seen.append((ticker, interval, today)))
+    c = duckdb.connect()
+    try:
+        yahoo.run(c, tickers=["EWZ"], intraday=False)
+        assert seen == [("EWZ", "1d", date(2026, 11, 26))]
+        seen.clear()
+        yahoo.run(c, tickers=["EWZ"], intraday=False, today=date(2026, 1, 2))  # explicit wins
+        assert seen == [("EWZ", "1d", date(2026, 1, 2))]
+    finally:
+        c.close()

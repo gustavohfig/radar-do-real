@@ -240,3 +240,20 @@ def test_fetch_page_url_uses_percent20(monkeypatch):
     bcb_focus.fetch_page(None, CAMBIO, date(2026, 1, 1), 0)
     assert seen["params"] == {}  # query is pre-encoded; requests must not re-encode it with '+'
     assert "+" not in seen["url"] and "%20" in seen["url"]
+
+
+# ---- last_loaded_date (aggregate always returns one row) ---------------------------
+
+def test_last_loaded_date_empty_then_max_per_dataset():
+    con = duckdb.connect()
+    try:
+        # minimal stand-in table: only the columns the query touches
+        con.execute(f"CREATE SCHEMA bronze; CREATE TABLE {bcb_focus.TABLE} (endpoint VARCHAR, indicator VARCHAR, date DATE)")
+        assert bcb_focus.last_loaded_date(con, CAMBIO) is None
+        con.execute(f"INSERT INTO {bcb_focus.TABLE} (endpoint, indicator, date) VALUES (?, ?, ?), (?, ?, ?)",
+                    [CAMBIO.endpoint, CAMBIO.indicator, date(2026, 11, 20),
+                     CAMBIO.endpoint, CAMBIO.indicator, date(2026, 11, 21)])
+        assert bcb_focus.last_loaded_date(con, CAMBIO) == date(2026, 11, 21)
+        assert bcb_focus.last_loaded_date(con, SELIC_MEETING) is None  # filtered per dataset
+    finally:
+        con.close()

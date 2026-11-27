@@ -42,6 +42,7 @@ from ingestion.common import (
     get_with_retry,
     make_session,
     setup_logging,
+    today_br,
     write_immutable_json,
 )
 
@@ -223,7 +224,7 @@ def run(con: duckdb.DuckDBPyConnection, series: list[str], start: date | None = 
     ensure_table(con)
     api_key = load_api_key()
     session = make_session()
-    end = end or datetime.now(timezone.utc).date()
+    end = end or today_br()
     results = []
     for i, sid in enumerate(series):
         if i:
@@ -238,7 +239,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--series", nargs="+", default=list(SERIES_CATALOG), help="FRED series ids")
     p.add_argument("--start", type=date.fromisoformat, default=None,
                    help="YYYY-MM-DD; default = last loaded date - lookback, or full history")
-    p.add_argument("--end", type=date.fromisoformat, default=None, help="YYYY-MM-DD; default = today (UTC)")
+    p.add_argument("--end", type=date.fromisoformat, default=None, help="YYYY-MM-DD; default = today (America/Sao_Paulo)")
     p.add_argument("--lookback-days", type=int, default=DEFAULT_LOOKBACK_DAYS)
     p.add_argument("--db", type=Path, default=DEFAULT_DB_PATH)
     p.add_argument("--log-level", default="INFO")

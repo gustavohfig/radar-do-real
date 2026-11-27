@@ -437,3 +437,84 @@ def test_last_loaded_date_then_upsert_without_begin_works():
     assert upsert(con, frame) == (1, 0, 0)
     assert bcb_sgs.last_loaded_date(con, 1) == date(2026, 11, 26)
     assert upsert(con, frame) == (0, 0, 1)
+
+
+# ---- Phase 3 review: upsert unified with bronze_upsert ----------------------------
+
+def test_load_frame_rolls_back_when_upsert_rows_fails_after_insert(con, monkeypatch):
+    """The real wrapper runs; the shared core fails AFTER writing a row: nothing survives."""
+    from ingestion import bronze_upsert
+
+    def boom(c, table, f, key_cols, change_col):
+        bronze_upsert.upsert_rows(c, table, f, key_cols, change_col)  # writes for real
+        assert c.execute("SELECT count(*) FROM bronze.bcb_sgs").fetchall() == [(2,)]
+        raise RuntimeError("boom after insert")
+
+    monkeypatch.setattr(bcb_sgs, "upsert_rows", boom)
+    with pytest.raises(RuntimeError, match="boom after insert"):
+        load_frame(con, frame(BASE))
+    assert count(con) == 0
+    con.execute("BEGIN TRANSACTION")  # no transaction left open
+    con.execute("ROLLBACK")
+
+
+def test_load_frame_counts_equal_generic_upsert_frame():
+    """Same scenario through bcb_sgs.load_frame and bronze_upsert.upsert_frame: same counts, same table."""
+    from ingestion import bronze_upsert
+
+    later = datetime(2026, 11, 28, 1, 0, tzinfo=timezone.utc)
+    other = PROJECT_ROOT / "data" / "bronze" / "bcb_sgs" / "serie=1" / "other.json"
+    batches = [
+        frame(BASE),
+        frame(BASE, other, later),  # identical re-read
+        frame([{"data": "24/11/2026", "valor": "5.7000"}, {"data": "25/11/2026", "valor": "5.7200"},
+               {"data": "26/11/2026", "valor": "5.7300"}], other, later),  # same, revised, new
+    ]
+    a, b = duckdb.connect(), duckdb.connect()
+    try:
+        bcb_sgs.ensure_table(a)
+        bcb_sgs.ensure_table(b)
+        got_sgs = [load_frame(a, f) for f in batches]
+        got_gen = [bronze_upsert.upsert_frame(b, bcb_sgs.TABLE, f, bcb_sgs.KEY_COLS, "value_raw") for f in batches]
+        assert got_sgs == [(2, 0, 0), (0, 0, 2), (1, 1, 1)]
+        assert got_sgs == [(c.inserted, c.updated, c.unchanged) for c in got_gen]
+        q = "SELECT * FROM bronze.bcb_sgs ORDER BY date"
+        assert a.execute(q).fetchall() == b.execute(q).fetchall()
+        rows = {r[1]: r for r in a.execute(q).fetchall()}
+        # identical re-read keeps the old lineage; the revised row moves to the new file
+        assert rows[date(2026, 11, 24)][4] == "data/bronze/bcb_sgs/serie=1/fake.json"
+        assert rows[date(2026, 11, 24)][5] == RUN_TS.replace(tzinfo=None)
+        assert rows[date(2026, 11, 25)][4] == "data/bronze/bcb_sgs/serie=1/other.json"
+        assert rows[date(2026, 11, 25)][5] == later.replace(tzinfo=None)
+    finally:
+        a.close()
+        b.close()
+
+
+def test_build_frame_columns_match_table_order(con):
+    f = frame(BASE)
+    cols = [r[0] for r in con.execute("DESCRIBE bronze.bcb_sgs").fetchall()]
+    assert list(f.columns) == cols == bcb_sgs.COLUMNS
+
+
+def test_upsert_wrapper_refuses_undeduplicated_frame(con):
+    from ingestion.bronze_upsert import DuplicateKeyError
+
+    f = frame(BASE)
+    dup = f.iloc[[0, 0]].reset_index(drop=True)
+    with pytest.raises(DuplicateKeyError):
+        load_frame(con, dup)
+    assert count(con) == 0
+
+
+def test_main_end_defaults_to_brazil_date(monkeypatch, tmp_path):
+    seen = {}
+
+    def fake_ingest(con, session, code, start, end, lookback):
+        seen["end"] = end
+        return bcb_sgs.LoadStats(code, 0, 0, 0, 0, 0, 0)
+
+    monkeypatch.setattr(bcb_sgs, "today_br", lambda: date(2026, 11, 26))
+    monkeypatch.setattr(bcb_sgs, "ingest_series", fake_ingest)
+    assert bcb_sgs.main(["--series", "1", "--db", str(tmp_path / "t.duckdb")]) == 0
+    assert seen["end"] == date(2026, 11, 26)

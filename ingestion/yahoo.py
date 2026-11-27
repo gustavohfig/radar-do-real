@@ -25,6 +25,7 @@ import argparse
 import json
 import logging
 import math
+import re
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -43,10 +44,15 @@ from ingestion.common import (
     RetryPolicy,
     connect_db,
     setup_logging,
+    today_br,
     write_immutable_json,
 )
 
 logger = logging.getLogger("ingestion.yahoo")
+
+# Process-wide yfinance setting, applied once at import: raise errors instead of logging
+# them and returning an empty frame (fetch_history needs the exception to decide on retry).
+yf.config.debug.hide_exceptions = False
 
 SOURCE = "yahoo"
 DAILY_LOOKBACK_DAYS = 10
@@ -127,9 +133,30 @@ def _json_safe(value: Any) -> Any:
     return None
 
 
+_HTTP_STATUS_TEXT = re.compile(r"\bHTTP Error (\d{3})\b")
+
+
+def http_status(exc: BaseException) -> int | None:
+    """HTTP status carried by an exception raised inside yfinance, or None.
+
+    Structured attributes first: `exc.response.status_code` (requests/curl_cffi HTTPError,
+    which yfinance's raise_for_status() raises), then `exc.status_code`/`exc.status`/`exc.code`
+    (urllib.error.HTTPError and friends). Fallback, documented as best effort: parse
+    "HTTP Error NNN" from the message, the text yfinance/urllib use when no structured
+    status survives (e.g. errors re-raised as plain Exception).
+    """
+    response = getattr(exc, "response", None)
+    candidates = [getattr(response, "status_code", None), getattr(exc, "status_code", None),
+                  getattr(exc, "status", None), getattr(exc, "code", None)]
+    for value in candidates:
+        if isinstance(value, int) and not isinstance(value, bool) and 100 <= value <= 599:
+            return value
+    match = _HTTP_STATUS_TEXT.search(str(exc))
+    return int(match.group(1)) if match else None
+
+
 def fetch_history(ticker: str, interval: str, start: date | None, end: date) -> tuple[pd.DataFrame, dict[str, Any]]:
     """Download bars with retry; start None = full history ('max'). `end` is inclusive."""
-    yf.config.debug.hide_exceptions = False  # raise instead of logging and returning empty
     kwargs: dict[str, Any] = {"interval": interval, "auto_adjust": False, "actions": False}
     if start is None:
         kwargs["period"] = "max"
@@ -145,7 +172,7 @@ def fetch_history(ticker: str, interval: str, start: date | None, end: date) -> 
                           "history_metadata": {k: v for k, v in meta.items() if v is not None}}
         except Exception as exc:  # yfinance raises assorted types (YFException, HTTP, JSON)
             last_error = f"{type(exc).__name__}: {str(exc)[:200]}"
-            if isinstance(exc, YFPricesMissingError) or "HTTP Error 404" in str(exc):
+            if isinstance(exc, YFPricesMissingError) or http_status(exc) == 404:
                 break  # deterministic: range out of Yahoo's limits, no bars, or unknown symbol
         if attempt < RETRY.attempts:
             wait = RETRY.delay(attempt)
@@ -273,7 +300,7 @@ def run(con: duckdb.DuckDBPyConnection, tickers: list[str] | None = None, intrad
         full: bool = False, today: date | None = None) -> list[TickerStats]:
     """Ingest daily bars (and hourly bars for INTRADAY_TICKERS) sequentially."""
     ensure_tables(con)
-    today = today or datetime.now(timezone.utc).date()
+    today = today or today_br()
     jobs = [(t, "1d") for t in (tickers or list(DAILY_TICKERS))]
     if intraday:
         jobs += [(t, INTRADAY_INTERVAL) for t in INTRADAY_TICKERS if tickers is None or t in tickers]

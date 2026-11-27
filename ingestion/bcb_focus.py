@@ -238,11 +238,12 @@ def ensure_table(con: duckdb.DuckDBPyConnection) -> None:
 
 def last_loaded_date(con: duckdb.DuckDBPyConnection, dataset: Dataset) -> date | None:
     """Most recent Data already loaded for the dataset."""
-    row = con.execute(
+    # An aggregate without GROUP BY always returns exactly one row (max is NULL when empty).
+    [(last,)] = con.execute(
         f"SELECT max(date) FROM {TABLE} WHERE endpoint = ? AND indicator = ?",
         [dataset.endpoint, dataset.indicator],
-    ).fetchall()[0]
-    return row[0] if row else None
+    ).fetchall()
+    return last
 
 
 def resolve_since(con: duckdb.DuckDBPyConnection, dataset: Dataset, full: bool, lookback_days: int) -> date | None:

@@ -28,22 +28,24 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import duckdb
 import pandas as pd
 import requests
 from dateutil.relativedelta import relativedelta
 
+from ingestion.bronze_upsert import run_in_transaction, stamp_frame, upsert_rows
 from ingestion.common import (
+    BR_TZ,  # noqa: F401  re-exported (bcb_sgs.BR_TZ predates common.BR_TZ)
     BRONZE_DIR,
-    PROJECT_ROOT,
     DEFAULT_DB_PATH,
+    PROJECT_ROOT,
     HttpResponse,
     connect_db,
     get_with_retry,
     make_session,
     setup_logging,
+    today_br,
     write_immutable_json,
 )
 
@@ -55,7 +57,6 @@ MAX_WINDOW_YEARS = 10
 DEFAULT_HISTORY_START = date(1980, 1, 1)  # before any series of interest; empty windows are cheap
 DEFAULT_LOOKBACK_DAYS = 7
 REQUEST_PAUSE_S = 3.0  # BCB WAF bans bursty clients for tens of minutes
-BR_TZ = ZoneInfo("America/Sao_Paulo")
 API_DATE_FMT = "%d/%m/%Y"
 
 # Small catalog for logging/docs; any SGS code works.
@@ -229,64 +230,35 @@ def resolve_start(con: duckdb.DuckDBPyConnection, code: int, start: date | None,
     return last - timedelta(days=lookback_days)
 
 
+KEY_COLS = ["series_code", "date"]
+COLUMNS = ["series_code", "date", "value", "value_raw", "source_file", "loaded_at"]
+
+
 def upsert(con: duckdb.DuckDBPyConnection, frame: pd.DataFrame) -> tuple[int, int, int]:
     """Idempotent upsert on (series_code, date). Returns (inserted, updated, unchanged).
 
-    DuckDB 2.x: con.register() raises ResourceInUseException while a previous execute()
-    result on this connection is not fully consumed (e.g. after a fetchone()). Callers
-    should run it right after another execute() (load_frame's BEGIN closes any pending
-    result) and this module only reads results with fetchall().
+    Thin wrapper over bronze_upsert.upsert_rows (no transaction of its own: load_frame owns
+    it). A row is updated only when value_raw changes; identical re-reads keep their
+    source_file/loaded_at. DuckDB 2.x: con.register() raises ResourceInUseException while a
+    previous result is not fully consumed, so run it right after another execute()
+    (load_frame's BEGIN) and read results with fetchall() only.
     """
-    if frame.empty:
-        return 0, 0, 0
-    con.register("incoming", frame)
-    try:
-        [(inserted, updated)] = con.execute(
-            f"""
-            SELECT count(*) FILTER (WHERE t.date IS NULL),
-                   count(*) FILTER (WHERE t.date IS NOT NULL AND t.value_raw <> i.value_raw)
-            FROM incoming i
-            LEFT JOIN {TABLE} t USING (series_code, date)
-            """
-        ).fetchall()
-        con.execute(
-            f"""
-            INSERT INTO {TABLE}
-            SELECT series_code, date, value, value_raw, source_file, loaded_at FROM incoming
-            ON CONFLICT (series_code, date) DO UPDATE SET
-                value = EXCLUDED.value,
-                value_raw = EXCLUDED.value_raw,
-                source_file = EXCLUDED.source_file,
-                loaded_at = EXCLUDED.loaded_at
-            WHERE value_raw <> EXCLUDED.value_raw
-            """
-        )
-    finally:
-        con.unregister("incoming")
-    return inserted, updated, len(frame) - inserted - updated
+    c = upsert_rows(con, TABLE, frame, KEY_COLS, "value_raw")
+    return c.inserted, c.updated, c.unchanged
 
 
 def build_frame(path: Path, rows: list[tuple[int, date, float, str]], run_ts: datetime) -> pd.DataFrame:
     """Rows of one bronze file -> frame ready for upsert, deduped on the natural key (last wins)."""
     frame = pd.DataFrame(rows, columns=["series_code", "date", "value", "value_raw"])
-    frame = frame.drop_duplicates(["series_code", "date"], keep="last")
-    frame["source_file"] = path.relative_to(PROJECT_ROOT).as_posix()
-    frame["loaded_at"] = run_ts.replace(tzinfo=None)
-    return frame
+    frame = frame.drop_duplicates(KEY_COLS, keep="last")
+    # root passed explicitly: lineage follows this module's PROJECT_ROOT (patchable in tests).
+    return stamp_frame(frame, path, run_ts, root=PROJECT_ROOT)[COLUMNS]
 
 
 def load_frame(con: duckdb.DuckDBPyConnection, frame: pd.DataFrame) -> tuple[int, int, int]:
-    """Upsert one frame in its own transaction."""
-    # BEGIN must stay before upsert(): as a fresh execute() it also closes any pending
-    # result, which DuckDB 2.x requires before con.register().
-    con.execute("BEGIN TRANSACTION")
-    try:
-        counts = upsert(con, frame)
-        con.execute("COMMIT")
-    except Exception:
-        con.execute("ROLLBACK")
-        raise
-    return counts
+    """Upsert one frame in its own transaction (same handling as bronze_upsert.upsert_frame)."""
+    # upsert is looked up at call time (module global) so tests can monkeypatch it.
+    return run_in_transaction(con, lambda: upsert(con, frame))
 
 
 def ingest_series(
@@ -342,7 +314,7 @@ def main(argv: list[str] | None = None) -> int:
     """CLI entry point."""
     args = parse_args(argv)
     setup_logging(args.log_level)
-    end = args.end or datetime.now(BR_TZ).date()
+    end = args.end or today_br()
     session = make_session()
     with connect_db(args.db) as con:
         ensure_table(con)

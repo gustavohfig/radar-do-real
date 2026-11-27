@@ -163,3 +163,22 @@ def test_resolve_start_empty_and_explicit(env):
     con, _ = env
     assert fred.resolve_start(con, "DGS10", None, 30) == fred.DEFAULT_HISTORY_START
     assert fred.resolve_start(con, "DGS10", date(2020, 1, 1), 30) == date(2020, 1, 1)
+
+
+# ---- end default: Brazilian calendar date --------------------------------------------
+
+def test_run_end_defaults_to_today_br(monkeypatch):
+    seen = []
+    monkeypatch.setattr(fred, "today_br", lambda: date(2026, 11, 26))
+    monkeypatch.setattr(fred, "load_api_key", lambda: SECRET)
+    monkeypatch.setattr(fred, "ingest_series",
+                        lambda con, session, key, sid, start, end, lb: seen.append((sid, end)))
+    con = duckdb.connect()
+    try:
+        fred.run(con, ["DGS10", "DFF"])
+        assert seen == [("DGS10", date(2026, 11, 26)), ("DFF", date(2026, 11, 26))]
+        seen.clear()
+        fred.run(con, ["DGS10"], end=date(2026, 1, 2))  # explicit end wins
+        assert seen == [("DGS10", date(2026, 1, 2))]
+    finally:
+        con.close()

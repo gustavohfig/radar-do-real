@@ -82,7 +82,7 @@ Um registro inválido (data ruim, `valor` ausente/vazio/com vírgula, ou não fi
 
 | Módulo | Fonte | Tabela(s) |
 |---|---|---|
-| `bcb_sgs.py` (sem mudanças) | BCB SGS, novas séries 432, 11, 1178, 12, 433, 13621 | `bronze.bcb_sgs` |
+| `bcb_sgs.py` (upsert agora via `bronze_upsert`) | BCB SGS, novas séries 432, 11, 1178, 12, 433, 13621 | `bronze.bcb_sgs` |
 | `bcb_focus.py` | BCB Focus, expectativas de mercado (API Olinda/OData) | `bronze.bcb_focus` |
 | `fred.py` | FRED (St. Louis Fed) | `bronze.fred` |
 | `yahoo.py` | Yahoo Finance via `yfinance` | `bronze.yahoo` (diário), `bronze.yahoo_intraday` (1h) |
@@ -98,7 +98,11 @@ Um registro inválido (data ruim, `valor` ausente/vazio/com vírgula, ou não fi
 .venv/Scripts/python.exe -m ingestion.yahoo [--tickers EWZ] [--skip-intraday] [--full]
 ```
 
-O `run_all` não para na primeira falha: registra o erro, segue para a próxima fonte e sai com código 1 se alguma falhou. Entre séries SGS há uma pausa de 20 s, além dos 3 s entre janelas do próprio `bcb_sgs`.
+O `run_all` não para na primeira falha: registra o erro, segue para a próxima fonte e sai com código 1 se alguma falhou. Dentro do SGS a falha também é isolada **por série**: uma série com erro é logada e as seguintes continuam; no fim, a fonte `bcb_sgs` fica marcada como falha. Entre séries SGS há uma pausa de 20 s (120 s logo depois de uma série que falhou, porque a causa provável é o bloqueio do WAF do BCB), além dos 3 s entre janelas do próprio `bcb_sgs`.
+
+**Datas "de hoje"** (fim padrão do intervalo pedido e, portanto, o `<fim>` no nome dos arquivos bronze) usam o calendário de `America/Sao_Paulo` em todas as fontes (`common.today_br()`). O carimbo `<ts>` no início do nome e o `loaded_at` continuam em UTC (são instantes, com sufixo `Z`).
+
+**Chave duplicada no frame**: `bronze_upsert.upsert_frame` recusa um frame com chave natural repetida (`DuplicateKeyError`, que é `ValueError` e `duckdb.IntegrityError`) antes de qualquer escrita. Os módulos já deduplicam (última ocorrência vence) antes de chamar o upsert; o erro só aparece se essa etapa for esquecida. Se o `ROLLBACK` falhar, a falha é logada e a exceção original é que sobe.
 
 As fontes novas seguem o contrato do SGS: o JSON bruto vai para `data/bronze/<fonte>/...` (imutável, `{"metadata", "response"}`, gravado antes da transação), cada página ou requisição é commitada separadamente, o upsert só altera uma linha quando o payload bruto muda, e `source_file`/`loaded_at` têm a mesma semântica. As métricas do CLI obedecem `fetched = duplicates + inserted + updated + unchanged`.
 
@@ -176,6 +180,11 @@ Endpoint: `GET https://api.stlouisfed.org/fred/series/observations?series_id=..&
 - Vintages: cada observação traz `realtime_start`/`realtime_end` (ALFRED). Pedimos sempre a vintage corrente e guardamos o `realtime_start`. Quando o FRED revisa um valor, o `value_raw` muda e o upsert atualiza a linha. Ou seja, o bronze guarda a última vintage, não o histórico de vintages.
 - Defasagem: DTWEXBGS e DEXBZUS saem uma vez por semana (release H.10, às segundas, com dados até a sexta anterior). As demais saem com D-1. Por isso o lookback padrão é de 30 dias.
 
+> **RISCO DE VAZAMENTO para o gold (FRED)**
+>
+> 1. **Defasagem semanal (DEXBZUS, DTWEXBGS).** O valor datado de uma terça, por exemplo, só existe publicamente na segunda seguinte (H.10). A coluna `date` é a data de *referência*, não a de *disponibilidade*. Se o gold juntar por `date`, a feature de D usa um número que só foi publicado em D+3 a D+7. O gold precisa calcular uma data de disponibilidade (no mínimo, a próxima publicação do H.10 depois de `date`; no conservador, `date` + 7 dias corridos levado ao dia útil seguinte) e juntar por ela, com forward-fill a partir daí. As séries D-1 (DGS10, DGS2, DFF, VIXCLS, DCOILBRENTEU) também devem entrar no gold com pelo menos 1 dia útil de defasagem.
+> 2. **Só a última vintage.** O bronze guarda o valor revisado mais recente (`realtime_start` da vintage corrente); quando o FRED revisa, a linha é sobrescrita. Um backtest sobre essas linhas usa valores que não existiam na data do sinal. Para as séries de mercado (taxas, VIX, Brent, câmbio) as revisões são raras e pequenas; para índices compilados (DTWEXBGS) podem ser maiores. **Limitação aceita e documentada**: a métrica de backtest pode sair otimista. Alternativa futura (não implementada): pedir as vintages pelo ALFRED (`realtime_start`/`realtime_end` ou `vintage_dates` no mesmo endpoint) e guardar o histórico de vintages com chave `(series_id, date, realtime_start)`, para o gold usar o valor "como era conhecido" em cada D.
+
 | series_id | série | começa | obs. |
 |---|---|---|---|
 | `DTWEXBGS` | Dólar amplo nominal (jan/2006 = 100) | 2006-01-02 | semanal (H.10) |
@@ -194,7 +203,7 @@ PK `(series_id, date)`. Colunas: `series_id` VARCHAR, `date` DATE, `value` DOUBL
 
 - Sem chave. O `yfinance` raspa o endpoint de chart do Yahoo, que **não é oficial** e pode quebrar ou mudar sem aviso. Como a biblioteca não expõe o corpo HTTP, o bronze guarda o DataFrame devolvido serializado como registros (`ts` ISO com offset, OHLC, `adj_close`, `volume`), com a versão do `yfinance`, os parâmetros da chamada e o `history_metadata`.
 - Usamos `auto_adjust=False` e `actions=False`, e guardamos `close` e `adj_close` (para FX e índices, os dois são iguais).
-- Exceções: o módulo liga `yf.config.debug.hide_exceptions = False`, porque o `raise_errors=True` foi depreciado na 1.8. Sem isso, o `yfinance` só loga o erro e devolve um DataFrame vazio. `YFPricesMissingError` (período fora do limite ou sem barras) e HTTP 404 (símbolo inexistente) não têm retry. Os demais erros têm 4 tentativas com backoff.
+- Exceções: o módulo liga `yf.config.debug.hide_exceptions = False` uma vez, no import (é um config global do processo), porque o `raise_errors=True` foi depreciado na 1.8. Sem isso, o `yfinance` só loga o erro e devolve um DataFrame vazio. `YFPricesMissingError` (período fora do limite ou sem barras) e HTTP 404 (símbolo inexistente) não têm retry. O 404 é detectado pelo status da exceção (`exc.response.status_code`, `status_code`, `status` ou `code`); o texto `HTTP Error 404` na mensagem é só fallback. Os demais erros têm 4 tentativas com backoff.
 - **As barras de 1h só existem para os últimos 730 dias.** Fora disso, a resposta é `"The requested range must be within the last 730 days"`. A carga intradiária começa em hoje − 729 dias e o histórico vai crescendo daí em diante, já que o bronze não apaga nada.
 - **A barra do dia (ou da hora) corrente é parcial** e muda a cada execução; foi por isso que a 2ª execução teve `updated=1` no DXY. Em 26/11/2026, a barra do `^BVSP` veio com `open = high = low = 0` e `close` de 176.799 (+6% sobre a véspera, provavelmente errado). O silver deve **descartar barras com O/H/L = 0 e a barra do dia corrente**. O lookback (10 dias no diário, 3 no 1h) relê e corrige essas barras.
 - **A barra diária do `USDBRL=X` segue o dia de Londres** (`exchangeTimezoneName = Europe/London`, de 00:00 a 00:00 UTC), não o horário da PTAX. Contra a PTAX venda, a diferença média do close é de 0,52% (p99 de 2,7%), com outliers: **em 26/10/2026 o Yahoo marcou 4,96 e a PTAX, 5,50** (−9,8%, tick ruim). Para comparar com a PTAX, use o intradiário de 1h nas barras de 13h a 17h UTC (10h a 14h BRT, as janelas da PTAX). Em 26/11/2026 essas barras ficaram entre 5,725 e 5,749, e a PTAX fechou em 5,7446.
@@ -215,6 +224,17 @@ PK `(series_id, date)`. Colunas: `series_id` VARCHAR, `date` DATE, `value` DOUBL
 
 Bronze: `data/bronze/yahoo/interval=<1d|1h>/ticker=<ticker sanitizado>/<ts>_<inicio|max>_<fim>.json`. No nome, `^` vira `IDX_`, e `=` e `.` viram `_`.
 
+### Regras para o silver
+
+Achados do bronze que o silver (Fase 5) precisa tratar:
+
+- **Ler do DuckDB (`bronze.*`), não dos JSON.** A pasta tem páginas e janelas órfãs (gravadas antes de um commit que falhou ou releituras sem mudança); a linhagem oficial é `source_file`.
+- **Yahoo:** descartar barras com `open`, `high` ou `low` = 0 e barras com `close` fora de `[low, high]`; descartar também a barra do dia corrente (parcial).
+- **Corte pré-Real:** `date >= 1994-07-01` para a PTAX (séries 1 e 10813) e para o `^BVSP`, que antes disso estão em moedas/bases antigas.
+- **31/12 repetido:** na PTAX o 31/12 quase sempre repete o dia útil anterior (dia sem PTAX nova); não pode virar retorno zero.
+- **Outlier 1994-07-01:** primeiro dia do Real (venda 1,0000 e compra 0,9000); excluir do spread/features ou marcar com flag.
+- **Focus com 2 linhas em sábado:** há datas de sábado no Focus (ex.: IPCA anual em 08/07/2000, duas linhas, uma por ano de referência 2000 e 2001). Levar ao próximo dia útil (data de disponibilidade) antes de juntar ao calendário de dias úteis, sem duplicar a linha da segunda-feira.
+
 ### Nota sobre o DuckDB 2.x
 
-O `con.register()` falha com `ResourceInUseException` ("connection has an unfinished result") quando o resultado do `execute()` anterior não foi lido até o fim, como depois de um `fetchone()` num `SELECT max(...)`. Por isso os módulos novos usam `fetchall()`, e o `bronze_upsert` executa o `BEGIN` antes do `register`. O `bcb_sgs.upsert` só funciona porque o `load_frame` executa `BEGIN TRANSACTION` antes de chamar o `register`, o que é frágil.
+O `con.register()` falha com `ResourceInUseException` ("connection has an unfinished result") quando o resultado do `execute()` anterior não foi lido até o fim, como depois de um `fetchone()` num `SELECT max(...)`. Por isso os módulos usam `fetchall()`, e o `bronze_upsert` executa o `BEGIN` antes do `register` (o `bcb_sgs.load_frame` agora usa o mesmo `bronze_upsert.run_in_transaction`; `bcb_sgs.upsert` é um wrapper fino sobre `bronze_upsert.upsert_rows`).

@@ -21,13 +21,11 @@ O dono da fase (`de` ou `dev`) implementa. Em seguida, o `dev-teste-reviewer` re
 
 ## Pendências conhecidas
 
-Sugestões do revisor na Fase 3 (nenhuma bloqueante):
-- `bronze_upsert.upsert_frame` deve recusar chaves duplicadas no frame (hoje o DuckDB mantém a primeira linha em silêncio; teste `xfail` já escrito).
-- `run_all`: isolar a falha por série SGS (hoje uma série com erro aborta as seguintes).
-- README da Fase 3: documentar como risco de vazamento a defasagem semanal do FRED (DEXBZUS, DTWEXBGS) e o fato de o bronze guardar só a última vintage.
-- `bronze_upsert`: não perder a exceção original se o ROLLBACK falhar; `fetchone` → `fetchall`.
-- Unificar o upsert do `bcb_sgs` com o `bronze_upsert`.
-- Data dos arquivos do bronze em `America/Sao_Paulo` em todas as fontes (FRED e Yahoo usam UTC).
-- Yahoo: detecção de 404 frágil e config global do yfinance alterado a cada chamada.
-- Silver (Fase 5): descartar barras do Yahoo com O/H/L = 0 e com close fora de [low, high]; ler do DuckDB, não dos JSON (há páginas órfãs).
-- `pytest` sem `-m` também roda os testes de rede (adicionar `addopts`).
+As pendências da revisão da Fase 3 foram resolvidas no commit "Fase 3.1". As regras de limpeza para o silver (Fase 5) estão em `ingestion/README.md`, seção "Regras para o silver".
+
+Sugestões menores da revisão da Fase 3.1 (nenhuma bloqueante):
+- Tirar o kwarg `root=` de `stamp_frame`/`relative_source` e ajustar o patch em `tests/test_bcb_sgs.py`.
+- Não logar "ROLLBACK failed" quando o erro foi no COMMIT (a transação já não existe).
+- `check_unique_keys` roda duas vezes por upsert.
+- Remover o re-export sem uso de `BR_TZ` em `bcb_sgs.py`.
+- Quebrar a linha longa da docstring de `run_all.py`.

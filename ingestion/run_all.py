@@ -1,7 +1,7 @@
 """Run every bronze ingestion in sequence (entry point for the daily GitHub Actions job).
 
-Order: BCB SGS (one series at a time, paused, because of the BCB WAF) -> BCB Focus -> FRED
--> Yahoo. A failing source is logged and the next one still runs; the exit code is 1 if any
+Order: BCB SGS (one series at a time, paused, because of the BCB WAF; a failing series is
+logged and the next one still runs) -> BCB Focus -> FRED -> Yahoo. A failing source is logged and the next one still runs; the exit code is 1 if any
 source failed, so CI marks the run red without losing the sources that worked.
 
 Usage:
@@ -14,14 +14,13 @@ from __future__ import annotations
 import argparse
 import logging
 import time
-from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
 import duckdb
 
 from ingestion import bcb_focus, bcb_sgs, fred, yahoo
-from ingestion.common import DEFAULT_DB_PATH, connect_db, make_session, setup_logging
+from ingestion.common import DEFAULT_DB_PATH, connect_db, make_session, setup_logging, today_br
 
 logger = logging.getLogger("ingestion.run_all")
 
@@ -37,17 +36,39 @@ SGS_SERIES: dict[int, str] = {
     13621: "International reserves, total (US$ million), daily, business days",
 }
 SGS_PAUSE_S = 20.0  # between series: keeps us far from the BCB WAF burst threshold
+# After a failed series: the likely cause is the BCB WAF ban, which lasts tens of minutes;
+# a longer pause gives the next series a better chance instead of hammering the ban.
+SGS_PAUSE_AFTER_FAILURE_S = 120.0
+
+
+class SgsSeriesFailed(RuntimeError):
+    """One or more SGS series failed (the others were still loaded)."""
 
 
 def run_sgs(con: duckdb.DuckDBPyConnection) -> None:
-    """All catalog SGS series, incremental, one at a time with a pause."""
+    """All catalog SGS series, incremental, one at a time with a pause.
+
+    Failures are isolated per series: each one is logged and the next series still runs
+    (after a longer pause). If any failed, SgsSeriesFailed is raised at the end so main()
+    marks the bcb_sgs source as failed and the exit code is 1.
+    """
     bcb_sgs.ensure_table(con)
     session = make_session()
-    end = datetime.now(bcb_sgs.BR_TZ).date()
+    end = today_br()
+    failed: list[int] = []
+    previous_failed = False
     for i, code in enumerate(SGS_SERIES):
         if i:
-            time.sleep(SGS_PAUSE_S)
-        bcb_sgs.ingest_series(con, session, code, None, end)
+            time.sleep(SGS_PAUSE_AFTER_FAILURE_S if previous_failed else SGS_PAUSE_S)
+        try:
+            bcb_sgs.ingest_series(con, session, code, None, end)
+            previous_failed = False
+        except Exception:  # isolate: one bad series must not abort the others
+            logger.exception("SGS series %d FAILED; continuing with the next series", code)
+            failed.append(code)
+            previous_failed = True
+    if failed:
+        raise SgsSeriesFailed(f"SGS series failed: {failed} (of {list(SGS_SERIES)})")
 
 
 SOURCES: dict[str, Callable[[duckdb.DuckDBPyConnection], object]] = {

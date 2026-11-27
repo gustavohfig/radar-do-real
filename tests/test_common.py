@@ -295,3 +295,22 @@ def test_http_response_stays_frozen():
         r.text = "x"
     with pytest.raises(AttributeError):
         r.parsed = 1
+
+
+# ---- today_br ----------------------------------------------------------------------
+
+def test_today_br_is_brazil_calendar_date(monkeypatch):
+    """01:00 UTC on 27/11 is still 26/11 (22:00) in Sao Paulo."""
+    from datetime import date, datetime, timezone
+
+    fixed = datetime(2026, 11, 27, 1, 0, tzinfo=timezone.utc)
+
+    class FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed.astimezone(tz) if tz else fixed.replace(tzinfo=None)
+
+    monkeypatch.setattr(common, "datetime", FrozenDatetime)
+    assert common.today_br() == date(2026, 11, 26)
+    assert fixed.date() == date(2026, 11, 27)  # the UTC date would be one day ahead
+    assert str(common.BR_TZ) == "America/Sao_Paulo"
