@@ -1,0 +1,48 @@
+name: radar_do_real
+version: "0.5.0"
+config-version: 2
+profile: radar_do_real
+
+model-paths: ["models"]
+seed-paths: ["seeds"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+target-path: "target"
+clean-targets: ["target", "logs"]
+
+flags:
+  send_anonymous_usage_stats: false
+
+vars:
+  # Plano Real cut: everything priced in BRL starts here.
+  real_start_date: "1994-07-01"
+  # Forward-fill limits (calendar days between the observation and D).
+  max_age_daily_market: 10   # Yahoo (incl. ^VIX, ^TNX) and BCB daily rates (D-1)
+  max_age_brent: 21          # Yahoo BZ=F (ICE Brent front month): one 17-day hole in Apr/2009
+  max_age_daily_fred: 14     # DGS2, DFF (until ~2006 FRED updated H.15 weekly: ages up to ~11 days)
+  max_age_weekly_fred: 21    # DTWEXBGS (H.10, weekly release)
+  # first_seen audit (bronze.fred_first_seen): observations dated on/after this day are checked against the
+  # time our own ingestion first downloaded them (everything before was seen only by the 26/11/2026 backfill)
+  first_seen_audit_start: "2026-11-28"
+  max_age_focus: 21          # Focus bulletin (weekly)
+  max_age_ipca_days_since_release: 45
+  max_age_selic_target: 5
+
+models:
+  radar_do_real:
+    +materialized: table
+    silver:
+      +schema: silver
+      +contract:
+        enforced: true
+    gold:
+      +schema: gold
+      intermediate:
+        +materialized: view
+      features_daily:
+        +contract:
+          enforced: true
+
+seeds:
+  radar_do_real:
+    +schema: silver

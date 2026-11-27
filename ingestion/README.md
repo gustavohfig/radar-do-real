@@ -199,6 +199,39 @@ Endpoint: `GET https://api.stlouisfed.org/fred/series/observations?series_id=..&
 
 PK `(series_id, date)`. Colunas: `series_id` VARCHAR, `date` DATE, `value` DOUBLE (NULL quando `"."`), `value_raw` VARCHAR, `realtime_start` DATE, `source_file`, `loaded_at`. Bronze: `data/bronze/fred/series=<id>/<ts>_<inicio>_<fim>.json`.
 
+### FRED: 1ª divulgação (`ingestion/fred_first_release.py`, Fase 5.2)
+
+ALFRED, endpoint `fred/series/observations` com `output_type=4` (só a 1ª vintage de cada observação): o `realtime_start` devolvido é a data em que o valor apareceu no FRED pela 1ª vez.
+
+- **Séries**: DCOILBRENTEU, DGS10, DGS2, DFF, VIXCLS e DTWEXBGS (`SERIES`). O DEXBZUS fica de fora.
+- **Janelas anuais** de observação (o ALFRED devolve HTTP 400 quando o período de tempo real tem vintages demais), começando no ano da 1ª vintage da série (endpoint `vintagedates`). Incremental: última observação carregada − 30 dias (`--lookback-days`); `--full` refaz desde a 1ª vintage.
+- **Só inserção** (`INSERT ... ON CONFLICT DO NOTHING`, PK `(series_id, obs_date)`): a 1ª divulgação nunca muda, então uma releitura não sobrescreve nada. Cada janela é gravada numa transação.
+- **Falha isolada por série** (Fase 5.3): se uma série falha, o erro é logado e as demais continuam; no fim o `run()` levanta `SeriesFailed` e o CLI sai com código 1. As janelas já gravadas da série que falhou ficam.
+- A chave nunca aparece: a URL do metadata passa pelo `redact_url`.
+- Tabela `bronze.fred_first_release`: `series_id`, `obs_date`, `first_release_date`, `value`, `value_raw`, `source_file`, `loaded_at`. Bronze JSON em `data/bronze/fred_first_release/series=<id>/`.
+- **Não é hora de publicação.** O `realtime_start` do ALFRED tem casos impossíveis (VIX no mesmo dia em 3.081 observações e no dia útil anterior em feriados dos EUA; Brent e DGS/DFF com vintage antes da observação; e o corte no início da janela pedida). Por isso o silver só usa essa data para **atrasar** a regra de calendário, nunca para adiantar (ver `dbt/README.md`).
+
+```bash
+.venv/Scripts/python.exe -m ingestion.fred_first_release                 # incremental, todas as séries
+.venv/Scripts/python.exe -m ingestion.fred_first_release --series DFF --full
+```
+
+### FRED: 1º download (`ingestion/fred_first_seen.py`, Fase 5.3)
+
+Auditoria independente das datas do ALFRED. Varre os JSON de `data/bronze/fred/series=*/` e grava, para cada observação com valor (`"."` não conta), a hora do **1º arquivo** que a trouxe (`metadata.ingested_at_utc`, UTC).
+
+- Tabela `bronze.fred_first_seen`: `series_id`, `obs_date`, `first_seen_at` (TIMESTAMP UTC), `source_file`; PK `(series_id, obs_date)`, **só inserção**: um arquivo posterior nunca move a data para frente.
+- `first_seen_at` é um limite superior da publicação: se baixamos o valor em t, ele era público em t. Só vale para o que foi baixado logo depois de sair; o histórico inteiro foi visto pela 1ª vez no backfill de 26/11/2026 e só fica registrado. O teste dbt `assert_fred_first_seen_before_available` audita as observações a partir de 2026-11-28.
+- Varre a pasta inteira a cada execução (dezenas de arquivos, poucos segundos) e é idempotente. Arquivos órfãos também contam (o valor foi baixado, logo era público).
+
+```bash
+.venv/Scripts/python.exe -m ingestion.fred_first_seen
+```
+
+### `run_all`: ordem das fontes (Fase 5.3)
+
+`bcb_sgs`, `bcb_focus`, `fred`, `fred_first_release`, `fred_first_seen`, `yahoo`, `news_google_rss`, `news_gdelt`. O `fred_first_seen` vem logo depois do `fred` e do `fred_first_release` porque lê os arquivos que o `fred` acabou de gravar.
+
 ### Yahoo Finance (yfinance 1.8.0)
 
 - Sem chave. O `yfinance` raspa o endpoint de chart do Yahoo, que **não é oficial** e pode quebrar ou mudar sem aviso. Como a biblioteca não expõe o corpo HTTP, o bronze guarda o DataFrame devolvido serializado como registros (`ts` ISO com offset, OHLC, `adj_close`, `volume`), com a versão do `yfinance`, os parâmetros da chamada e o `history_metadata`.
@@ -216,6 +249,9 @@ PK `(series_id, date)`. Colunas: `series_id` VARCHAR, `date` DATE, `value` DOUBL
 | `^BVSP` | Ibovespa | America/Sao_Paulo | 1993-04-27 |
 | `EWZ` | ETF iShares MSCI Brazil (US$) | America/New_York | 2000-07-14 |
 | `DX-Y.NYB` | DXY da ICE (6 moedas), complementa o DTWEXBGS amplo | America/New_York | 1971-01-04 |
+| `^VIX` | VIX da Cboe (alimenta `vix` no gold desde a Fase 5.3) | America/Chicago | 1990-01-02 |
+| `BZ=F` | Brent ICE, futuro contínuo de 1º vencimento, US$/barril (alimenta `brent_*`) | America/New_York | 2007-07-30 |
+| `^TNX` | juro do Treasury de 10 anos da Cboe, em % (alimenta `dgs10`) | America/Chicago | 1962-01-02 |
 
 #### Contratos
 

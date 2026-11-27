@@ -1,0 +1,23 @@
+version: 2
+models:
+  - name: int_series_long
+    description: >
+      Séries não-PTAX em formato longo com available_date, retornos sobre a própria sequência de observações e
+      limite de forward-fill (max_age_days). Grão: 1 linha por (series_key, available_date), mantendo a
+      observação mais recente entre as que ficam disponíveis no mesmo dia.
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [series_key, available_date]
+    columns:
+      - name: series_key
+        data_tests: [not_null]
+      - name: available_date
+        data_tests: [not_null]
+  - name: int_focus_daily
+    description: >
+      Focus conhecido em cada dia útil D (calc_base 0): o boletim mais recente com available_date <= D por
+      conjunto; a referência é escolhida dentro desse boletim. Grão: 1 linha por dia útil. Chave: date.
+    columns:
+      - name: date
+        data_tests: [unique, not_null]

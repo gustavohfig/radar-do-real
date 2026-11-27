@@ -1,0 +1,65 @@
+version: 2
+
+sources:
+  - name: bronze
+    description: Camada bronze (carregada por ingestion/). Bruta e imutável; o silver só lê daqui, nunca dos JSON.
+    schema: bronze
+    config:
+      loaded_at_field: loaded_at   # TIMESTAMP em UTC (sem fuso); a comparação é feita em UTC
+      freshness:
+        warn_after: {count: 3, period: day}
+        error_after: {count: 7, period: day}
+    tables:
+      - name: bcb_sgs
+        description: BCB SGS. PK (series_code, date).
+        columns:
+          - name: series_code
+            data_tests: [not_null]
+          - name: date
+            data_tests: [not_null]
+        data_tests:
+          - unique_combination:
+              arguments:
+                columns: [series_code, date]
+      - name: bcb_focus
+        description: BCB Focus (Olinda). `date` = data da estatística (Data), NÃO a data de publicação.
+        config:
+          freshness:
+            warn_after: {count: 8, period: day}
+            error_after: {count: 15, period: day}
+        data_tests:
+          - unique_combination:
+              arguments:
+                columns: [endpoint, indicator, indicator_detail, date, reference, calc_base]
+      - name: fred
+        description: FRED, última vintage. `date` = data de referência. `value` NULL quando a fonte manda ".".
+        data_tests:
+          - unique_combination:
+              arguments:
+                columns: [series_id, date]
+      - name: fred_first_release
+        description: >
+          ALFRED, 1ª divulgação (output_type=4) de cada observação de DCOILBRENTEU, DGS10, DGS2, DFF, VIXCLS e
+          DTWEXBGS (ingestion/fred_first_release.py, só inserção). Opcional para o build: sem a tabela, o
+          silver.fred usa só a regra de calendário; por isso a source não tem data tests (a PK do bronze já
+          garante a unicidade e o NOT NULL), só freshness.
+      - name: fred_first_seen
+        description: >
+          1ª vez que a NOSSA ingestão baixou cada observação do FRED com valor (ingestion/fred_first_seen.py,
+          varre os JSON de data/bronze/fred, só inserção). Auditoria independente das datas do ALFRED:
+          first_seen_at (UTC) é um limite superior da publicação. Opcional para o build (como a
+          fred_first_release); no target prod a ausência das duas reprova assert_first_release_tables_exist_in_prod.
+        config:
+          loaded_at_field: first_seen_at
+      - name: yahoo
+        description: Yahoo Finance diário. `date` = data da barra no fuso da bolsa.
+        data_tests:
+          - unique_combination:
+              arguments:
+                columns: [ticker, date]
+      - name: yahoo_intraday
+        description: Yahoo Finance 1h. `ts_utc` = início da barra em UTC.
+        data_tests:
+          - unique_combination:
+              arguments:
+                columns: [ticker, interval, ts_utc]

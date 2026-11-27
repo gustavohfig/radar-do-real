@@ -1,7 +1,8 @@
 """Run every bronze ingestion in sequence (entry point for the daily GitHub Actions job).
 
 Order: BCB SGS (one series at a time, paused, because of the BCB WAF; a failing series is
-logged and the next one still runs) -> BCB Focus -> FRED -> Yahoo -> Google News RSS ->
+logged and the next one still runs) -> BCB Focus -> FRED -> FRED first releases (ALFRED) ->
+FRED first sightings (scan of the FRED bronze files just written) -> Yahoo -> Google News RSS ->
 GDELT. GDELT is last because its API answers HTTP 429 to most requests: the step runs under
 a wall-clock budget (--gdelt-max-minutes, default 20, retries included) and holds the
 DuckDB file meanwhile. GDELT throttling or a spent budget is only a WARNING (exit code
@@ -15,7 +16,7 @@ the run red without losing the sources that worked.
 Usage:
     python -m ingestion.run_all
     python -m ingestion.run_all --only fred yahoo
-    python -m ingestion.run_all --only bcb_sgs bcb_focus fred yahoo news_google_rss   # all but GDELT
+    python -m ingestion.run_all --only bcb_sgs bcb_focus fred fred_first_release fred_first_seen yahoo news_google_rss   # all but GDELT
     python -m ingestion.run_all --only news_gdelt --gdelt-max-minutes 10
 """
 
@@ -29,7 +30,8 @@ from typing import Callable
 
 import duckdb
 
-from ingestion import bcb_focus, bcb_sgs, fred, news_gdelt, news_google_rss, yahoo
+from ingestion import (bcb_focus, bcb_sgs, fred, fred_first_release, fred_first_seen, news_gdelt,
+                       news_google_rss, yahoo)
 from ingestion.common import DEFAULT_DB_PATH, connect_db, make_session, setup_logging, today_br
 
 logger = logging.getLogger("ingestion.run_all")
@@ -117,6 +119,8 @@ SOURCES: dict[str, Callable[[duckdb.DuckDBPyConnection], object]] = {
     "bcb_sgs": run_sgs,
     "bcb_focus": lambda con: bcb_focus.run(con, sorted(bcb_focus.DATASETS)),
     "fred": lambda con: fred.run(con, list(fred.SERIES_CATALOG)),
+    "fred_first_release": lambda con: fred_first_release.run(con),  # ALFRED 1st vintages (per-series isolated)
+    "fred_first_seen": lambda con: fred_first_seen.run(con),  # after fred: scans its bronze JSON files
     "yahoo": lambda con: yahoo.run(con),
     "news_google_rss": lambda con: news_google_rss.run(con),
     "news_gdelt": run_gdelt,  # keep last (throttled API, see module docstring)

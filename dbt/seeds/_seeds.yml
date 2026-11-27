@@ -1,0 +1,21 @@
+version: 2
+seeds:
+  - name: br_holidays
+    description: >
+      Feriados nacionais/bancários que suspendem a PTAX (fixos + móveis: Carnaval seg/ter, Sexta-feira Santa,
+      Corpus Christi), 2023 a 2028. Usado só para PROJETAR o calendário depois da última PTAX publicada; o
+      histórico vem dos dias com PTAX. O teste `assert_holiday_seed_matches_ptax_history` confere o seed contra a
+      PTAX nos anos já observados. Gerado pelo algoritmo de Páscoa (Meeus/Butcher); renovar antes de 2029.
+    config:
+      column_types:
+        holiday_date: date
+        holiday_name: varchar
+        holiday_kind: varchar
+    columns:
+      - name: holiday_date
+        data_tests: [unique, not_null]
+      - name: holiday_kind
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["fixed", "mobile"]

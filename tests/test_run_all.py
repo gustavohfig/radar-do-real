@@ -54,7 +54,8 @@ def test_run_sgs_all_catalog_series_with_pause(monkeypatch):
 
 
 def test_sources_catalog():
-    assert list(run_all.SOURCES) == ["bcb_sgs", "bcb_focus", "fred", "yahoo", "news_google_rss", "news_gdelt"]
+    assert list(run_all.SOURCES) == ["bcb_sgs", "bcb_focus", "fred", "fred_first_release", "fred_first_seen",
+                                   "yahoo", "news_google_rss", "news_gdelt"]
 
 
 # ---- GDELT step isolation (timelines vs articles) ---------------------------------

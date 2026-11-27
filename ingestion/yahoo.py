@@ -66,6 +66,9 @@ DAILY_TICKERS: dict[str, str] = {
     "^BVSP": "Ibovespa index (B3), points",
     "EWZ": "iShares MSCI Brazil ETF (NYSE Arca), USD",
     "DX-Y.NYB": "ICE US Dollar Index (DXY, 6-currency), index",
+    "^VIX": "Cboe Volatility Index (VIX), index points",
+    "BZ=F": "ICE Brent crude oil futures, front month (continuous, rolls monthly), USD per barrel",
+    "^TNX": "Cboe 10-year US Treasury yield index, percent",
 }
 INTRADAY_TICKERS: dict[str, str] = {"USDBRL=X": DAILY_TICKERS["USDBRL=X"]}
 INTRADAY_INTERVAL = "1h"

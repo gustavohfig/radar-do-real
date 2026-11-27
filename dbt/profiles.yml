@@ -1,0 +1,18 @@
+# No secrets here. Paths are relative to the directory dbt is launched from (repo root):
+#   .venv/Scripts/python.exe -m dbt.cli.main build --profiles-dir dbt --project-dir dbt --target dev
+# Override with RADAR_DUCKDB_PATH / RADAR_DUCKDB_DEV_PATH if needed.
+radar_do_real:
+  target: dev
+  outputs:
+    dev:
+      type: duckdb
+      path: "{{ env_var('RADAR_DUCKDB_DEV_PATH', 'data/dev_snapshot.duckdb') }}"
+      threads: 4
+      settings:
+        TimeZone: "America/Sao_Paulo"
+    prod:
+      type: duckdb
+      path: "{{ env_var('RADAR_DUCKDB_PATH', 'data/radar.duckdb') }}"
+      threads: 4
+      settings:
+        TimeZone: "America/Sao_Paulo"

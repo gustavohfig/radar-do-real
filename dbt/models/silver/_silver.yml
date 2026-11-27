@@ -1,0 +1,591 @@
+# Contracts (grain, key, columns, types). Generated from the built tables, then curated.
+version: 2
+models:
+- name: calendar_br
+  description: 'Calendário de dias úteis do câmbio no Brasil. Grão: 1 linha por dia corrido, de 1994-07-01 até 31/12
+    do último ano do seed br_holidays. Chave: date. Histórico (até a última PTAX): dia útil = dia com PTAX publicada,
+    exceto 31/12 que só repete a PTAX anterior. Futuro: dia de semana fora do seed e fora de 31/12.'
+  config:
+    contract:
+      enforced: true
+  columns:
+  - name: date
+    data_type: date
+    description: Dia corrido.
+    data_tests:
+    - not_null
+    - unique
+  - name: is_weekday
+    data_type: boolean
+    description: Segunda a sexta.
+    data_tests:
+    - not_null
+  - name: has_ptax
+    data_type: boolean
+    description: Existe PTAX (SGS 1) nesta data.
+    data_tests:
+    - not_null
+  - name: is_dec31_repeat
+    data_type: boolean
+    description: 31/12 com PTAX igual à do dia útil anterior (não é dia útil).
+    data_tests:
+    - not_null
+  - name: is_seed_holiday
+    data_type: boolean
+    description: Data está no seed br_holidays.
+    data_tests:
+    - not_null
+  - name: holiday_name
+    data_type: varchar
+    description: Nome do feriado (seed), se houver.
+  - name: is_projected
+    data_type: boolean
+    description: 'Data posterior à última PTAX: regra do seed, não observada.'
+    data_tests:
+    - not_null
+  - name: is_business_day
+    data_type: boolean
+    description: Dia útil de câmbio (definição operacional, ver descrição).
+    data_tests:
+    - not_null
+  - name: business_day_seq
+    data_type: integer
+    description: Número sequencial do dia útil (1 = 1994-07-01); NULL em dia não útil. D+k = seq + k.
+    data_tests:
+    - unique
+- name: bcb_ptax
+  description: 'PTAX (SGS 1 venda, 10813 compra) a partir do Plano Real. Grão: 1 linha por data publicada. Chave:
+    date. Publicada ~13h BRT do próprio dia (available_date = date).'
+  config:
+    contract:
+      enforced: true
+  columns:
+  - name: date
+    data_type: date
+    description: Data da PTAX.
+    data_tests:
+    - not_null
+    - unique
+    - accepted_range:
+        arguments:
+          min_value: '''1994-07-01'''
+  - name: ptax_sell
+    data_type: double
+    description: PTAX venda (R$/US$).
+    data_tests:
+    - not_null
+    - accepted_range:
+        arguments:
+          min_value: 0.5
+          max_value: 20
+  - name: ptax_buy
+    data_type: double
+    description: PTAX compra (R$/US$).
+    data_tests:
+    - not_null
+    - accepted_range:
+        arguments:
+          min_value: 0.5
+          max_value: 20
+  - name: is_regime_start_outlier
+    data_type: boolean
+    description: 1994-07-01 (paridade administrada 1,0000/0,9000).
+    data_tests:
+    - not_null
+  - name: is_dec31_repeat
+    data_type: boolean
+    description: 31/12 que repete a PTAX anterior (fora do calendário de dias úteis).
+    data_tests:
+    - not_null
+  - name: spread
+    data_type: double
+    description: Venda - compra (R$). NULL em 1994-07-01.
+    data_tests:
+    - accepted_range:
+        arguments:
+          min_value: 0
+          max_value: 0.01
+  - name: spread_bps
+    data_type: double
+    description: Spread relativo ao meio, em bps (até ~55 bps em jul/1994).
+    data_tests:
+    - accepted_range:
+        arguments:
+          min_value: 0
+          max_value: 100
+  - name: available_date
+    data_type: date
+    description: Data de disponibilidade (= date).
+    data_tests:
+    - not_null
+- name: bcb_selic_target
+  description: 'Meta Selic (SGS 432, % a.a.), dias corridos. Grão: 1 linha por dia. Chave: date. Datas futuras da
+    API (até a próxima reunião do Copom) são descartadas (date <= hoje BRT). available_date = date (a mudança vale
+    no dia seguinte à decisão do Copom, já pública antes da PTAX).'
+  config:
+    contract:
+      enforced: true
+  columns:
+  - name: date
+    data_type: date
+    description: Dia corrido de vigência.
+    data_tests:
+    - not_null
+    - unique
+  - name: selic_target_pct_aa
+    data_type: double
+    description: Meta Selic, % a.a.
+    data_tests:
+    - not_null
+    - accepted_range:
+        arguments:
+          min_value: 0
+          max_value: 50
+  - name: available_date
+    data_type: date
+    description: = date.
+    data_tests:
+    - not_null
+- name: bcb_rates_daily
+  description: 'Juros diários BR a partir do Plano Real: Selic efetiva (SGS 11 % a.d. e 1178 % a.a. base 252) e
+    CDI (SGS 12 % a.d., anualizado aqui em base 252). Grão: 1 linha por dia útil com ao menos uma série. Chave:
+    date. available_date = 1º dia útil BR > date (taxa do dia só sai depois do fechamento).'
+  config:
+    contract:
+      enforced: true
+  columns:
+  - name: date
+    data_type: date
+    description: Data de referência da taxa.
+    data_tests:
+    - not_null
+    - unique
+  - name: selic_eff_pct_ad
+    data_type: double
+    description: Selic efetiva, % ao dia.
+    data_tests:
+    - accepted_range:
+        arguments:
+          min_value: 0
+          max_value: 1
+  - name: selic_eff_pct_aa
+    data_type: double
+    description: Selic efetiva, % a.a. (base 252).
+    data_tests:
+    - accepted_range:
+        arguments:
+          min_value: 0
+          max_value: 200
+  - name: cdi_pct_ad
+    data_type: double
+    description: CDI, % ao dia.
+    data_tests:
+    - accepted_range:
+        arguments:
+          min_value: 0
+          max_value: 1
+  - name: cdi_pct_aa
+    data_type: double
+    description: 'CDI anualizado: ((1+d/100)^252-1)*100.'
+    data_tests:
+    - accepted_range:
+        arguments:
+          min_value: 0
+          max_value: 200
+  - name: available_date
+    data_type: date
+    description: 1º dia útil BR > date.
+    data_tests:
+    - not_null
+- name: bcb_ipca
+  description: 'IPCA mensal (SGS 433). Grão: 1 linha por mês de referência (dia 1). Chave: ref_month. Regra de divulgação
+    conservadora: mês M disponível no 1º dia útil BR >= dia 15 de M+1 (o IBGE divulga ~dia 8-12).'
+  config:
+    contract:
+      enforced: true
+  columns:
+  - name: ref_month
+    data_type: date
+    description: Mês de referência (dia 1).
+    data_tests:
+    - not_null
+    - unique
+  - name: ipca_mom_pct
+    data_type: double
+    description: Variação mensal, %.
+    data_tests:
+    - not_null
+    - accepted_range:
+        arguments:
+          min_value: -5
+          max_value: 60
+  - name: ipca_12m_pct
+    data_type: double
+    description: Acumulado em 12 meses (composto), %.
+    data_tests:
+    - not_null
+  - name: release_rule_date
+    data_type: date
+    description: Dia 15 de M+1.
+    data_tests:
+    - not_null
+  - name: available_date
+    data_type: date
+    description: 1º dia útil BR >= release_rule_date.
+    data_tests:
+    - not_null
+    - unique
+- name: bcb_reserves
+  description: 'Reservas internacionais (SGS 13621, US$ milhões). Grão: 1 linha por data. Chave: date. Ainda não
+    usada no gold. available_date = 1º dia útil BR > date.'
+  config:
+    contract:
+      enforced: true
+  columns:
+  - name: date
+    data_type: date
+    description: Data.
+    data_tests:
+    - not_null
+    - unique
+  - name: reserves_usd_mn
+    data_type: double
+    description: Reservas, US$ milhões.
+    data_tests:
+    - not_null
+    - accepted_range:
+        arguments:
+          min_value: 0
+          max_value: 2000000
+  - name: available_date
+    data_type: date
+    description: 1º dia útil BR > date.
+    data_tests:
+    - not_null
+- name: bcb_focus
+  description: 'Expectativas Focus (5 conjuntos). Grão: 1 linha por (dataset, bulletin_date, reference, calc_base).
+    bulletin_date = `Data` do Olinda (data da estatística, NÃO de publicação). available_date = 1º dia útil BR >=
+    segunda-feira da semana seguinte a bulletin_date (o Focus sai na segunda com os dados até a sexta).'
+  config:
+    contract:
+      enforced: true
+  columns:
+  - name: dataset
+    data_type: varchar
+    description: annual_cambio | annual_selic | annual_ipca | monthly_cambio | selic_meeting.
+    data_tests:
+    - not_null
+    - accepted_values:
+        arguments:
+          values:
+          - annual_cambio
+          - annual_selic
+          - annual_ipca
+          - monthly_cambio
+          - selic_meeting
+  - name: endpoint
+    data_type: varchar
+    description: Entity set do OData.
+    data_tests:
+    - not_null
+  - name: indicator
+    data_type: varchar
+    description: Indicador.
+    data_tests:
+    - not_null
+  - name: indicator_detail
+    data_type: varchar
+    description: Detalhe ('' quando nulo).
+    data_tests:
+    - not_null
+  - name: bulletin_date
+    data_type: date
+    description: Data da estatística (Data).
+    data_tests:
+    - not_null
+  - name: reference
+    data_type: varchar
+    description: Referência original (2026, 11/2026, R8/2026).
+    data_tests:
+    - not_null
+  - name: reference_year
+    data_type: integer
+    description: Ano de referência (anuais).
+  - name: reference_month
+    data_type: date
+    description: Mês de referência (mensal), dia 1.
+  - name: meeting_number
+    data_type: integer
+    description: Número da reunião (selic_meeting).
+  - name: meeting_year
+    data_type: integer
+    description: Ano da reunião (selic_meeting).
+  - name: calc_base
+    data_type: integer
+    description: 0 = 30 dias; 1 = 5 dias úteis.
+    data_tests:
+    - not_null
+    - accepted_range:
+        arguments:
+          min_value: 0
+          max_value: 1
+  - name: median
+    data_type: double
+    description: Mediana.
+    data_tests:
+    - not_null
+  - name: mean
+    data_type: double
+    description: Média.
+  - name: std_dev
+    data_type: double
+    description: Desvio padrão.
+  - name: min_value
+    data_type: double
+    description: Mínimo.
+  - name: max_value
+    data_type: double
+    description: Máximo.
+  - name: respondents
+    data_type: integer
+    description: Número de respondentes.
+  - name: available_date
+    data_type: date
+    description: Data de disponibilidade (regra acima).
+    data_tests:
+    - not_null
+  data_tests:
+  - unique_combination:
+      arguments:
+        columns:
+        - dataset
+        - indicator_detail
+        - bulletin_date
+        - reference
+        - calc_base
+- name: fred
+  description: 'FRED (última vintage), formato longo. Grão: 1 linha por (series_id, obs_date). Linhas ''.'' ficam
+    com value NULL e is_missing. release_date = a data MAIS CONSERVADORA entre a regra de calendário
+    (rule_release_date: daily_us = 2º dia útil EUA após a obs; weekly_eia = 1ª quarta-feira >= obs + 2 dias,
+    sexta se houve feriado EUA na semana; weekly_h10 = segunda após a semana da obs, terça se feriado EUA) e a
+    1ª vintage do ALFRED (bronze.fred_first_release), que só conta se obs_date < 1ª vintage <= obs_date + 30
+    dias. A vintage nunca adianta a data. available_date = 1º dia útil BR > release_date. No gold só entram
+    DFF, DGS2 e DTWEXBGS (VIX, Brent e juro de 10 anos vêm do Yahoo).'
+  config:
+    contract:
+      enforced: true
+  columns:
+  - name: series_id
+    data_type: varchar
+    description: Código FRED.
+    data_tests:
+    - not_null
+    - accepted_values:
+        arguments:
+          values:
+          - DTWEXBGS
+          - DGS10
+          - DGS2
+          - DFF
+          - VIXCLS
+          - DCOILBRENTEU
+          - DEXBZUS
+  - name: obs_date
+    data_type: date
+    description: Data de referência da observação.
+    data_tests:
+    - not_null
+  - name: value
+    data_type: double
+    description: Valor (NULL quando '.').
+  - name: is_missing
+    data_type: boolean
+    description: Fonte mandou '.'.
+    data_tests:
+    - not_null
+  - name: realtime_start
+    data_type: date
+    description: Início da vintage corrente.
+    data_tests:
+    - not_null
+  - name: availability_rule
+    data_type: varchar
+    description: daily_us | weekly_eia | weekly_h10.
+    data_tests:
+    - not_null
+  - name: release_date
+    data_type: date
+    description: Dia (EUA) da 1ª divulgação no FRED (real pelo ALFRED ou estimado pela regra).
+    data_tests:
+    - not_null
+  - name: release_source
+    data_type: varchar
+    description: alfred (a 1ª vintage é posterior à regra e definiu a data) | rule (vale a regra de calendário).
+    data_tests:
+    - not_null
+    - accepted_values:
+        arguments:
+          values: [alfred, rule]
+  - name: rule_release_date
+    data_type: date
+    description: Data da regra de calendário (piso de release_date).
+    data_tests:
+    - not_null
+  - name: available_date
+    data_type: date
+    description: 1º dia útil BR > release_date.
+    data_tests:
+    - not_null
+  - name: first_seen_at
+    data_type: timestamp
+    description: 'UTC: 1º download do valor pela nossa ingestão (bronze.fred_first_seen); NULL se nunca visto
+      com valor ou sem a tabela. Auditado por assert_fred_first_seen_before_available.'
+  data_tests:
+  - unique_combination:
+      arguments:
+        columns:
+        - series_id
+        - obs_date
+- name: yahoo_daily
+  description: 'Yahoo diário limpo. Grão: 1 linha por (ticker, date), date no fuso da bolsa. Removidas: O/H/L =
+    0, close fora de [low, high], ^BVSP antes do Real e a barra do dia corrente da bolsa no momento do build
+    (parcial; o critério não depende de loaded_at). available_date = 1º dia útil BR > date (todo fechamento
+    de bolsa/ICE do dia t sai depois da PTAX de t e muito antes da PTAX do dia útil BR seguinte). ^VIX, BZ=F e
+    ^TNX alimentam vix, brent_* e dgs10 no gold.'
+  config:
+    contract:
+      enforced: true
+  columns:
+  - name: ticker
+    data_type: varchar
+    description: Ticker.
+    data_tests:
+    - not_null
+    - accepted_values:
+        arguments:
+          values:
+          - USDBRL=X
+          - ^BVSP
+          - EWZ
+          - DX-Y.NYB
+          - ^VIX
+          - BZ=F
+          - ^TNX
+  - name: date
+    data_type: date
+    description: Data da barra (fuso da bolsa).
+    data_tests:
+    - not_null
+  - name: open
+    data_type: double
+    description: Abertura.
+    data_tests:
+    - not_null
+    - accepted_range:
+        arguments:
+          min_value: 0
+  - name: high
+    data_type: double
+    description: Máxima.
+    data_tests:
+    - not_null
+  - name: low
+    data_type: double
+    description: Mínima.
+    data_tests:
+    - not_null
+  - name: close
+    data_type: double
+    description: Fechamento (entre low e high).
+    data_tests:
+    - not_null
+    - accepted_range:
+        arguments:
+          min_value: 0
+  - name: adj_close
+    data_type: double
+    description: Fechamento ajustado.
+  - name: volume
+    data_type: bigint
+    description: Volume (0 em FX).
+  - name: currency
+    data_type: varchar
+    description: Moeda.
+  - name: exchange_tz
+    data_type: varchar
+    description: Fuso da bolsa.
+    data_tests:
+    - not_null
+  - name: available_date
+    data_type: date
+    description: 1º dia útil BR > date.
+    data_tests:
+    - not_null
+  data_tests:
+  - unique_combination:
+      arguments:
+        columns:
+        - ticker
+        - date
+- name: yahoo_intraday
+  description: 'Yahoo 1h limpo (mesmos filtros; barra parcial = carregada antes de ts_utc + 1h). Grão: 1 linha por
+    (ticker, interval, ts_utc). Ainda não usado no gold.'
+  config:
+    contract:
+      enforced: true
+  columns:
+  - name: ticker
+    data_type: varchar
+    description: Ticker.
+    data_tests:
+    - not_null
+  - name: interval
+    data_type: varchar
+    description: Intervalo (1h).
+    data_tests:
+    - not_null
+  - name: ts_utc
+    data_type: timestamp
+    description: Início da barra (UTC).
+    data_tests:
+    - not_null
+  - name: date_local
+    data_type: date
+    description: Data no fuso da bolsa.
+    data_tests:
+    - not_null
+  - name: open
+    data_type: double
+    description: Abertura.
+    data_tests:
+    - not_null
+  - name: high
+    data_type: double
+    description: Máxima.
+    data_tests:
+    - not_null
+  - name: low
+    data_type: double
+    description: Mínima.
+    data_tests:
+    - not_null
+  - name: close
+    data_type: double
+    description: Fechamento.
+    data_tests:
+    - not_null
+  - name: volume
+    data_type: bigint
+    description: Volume.
+  - name: exchange_tz
+    data_type: varchar
+    description: Fuso.
+    data_tests:
+    - not_null
+  data_tests:
+  - unique_combination:
+      arguments:
+        columns:
+        - ticker
+        - interval
+        - ts_utc

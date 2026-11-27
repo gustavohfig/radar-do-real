@@ -1,0 +1,369 @@
+# Contracts (grain, key, columns, types). Generated from the built tables, then curated.
+version: 2
+models:
+- name: features_daily
+  description: 'Tabela de features diária. Grão: 1 linha por dia útil BR D com PTAX publicada. Chave: date. Âncora
+    de decisão: a PTAX de D (~13h BRT). Toda feature usa só informação disponível até esse momento (as-of join em
+    available_date <= D, forward-fill limitado). Só as colunas target_* olham para frente.'
+  config:
+    contract:
+      enforced: true
+  columns:
+  - name: date
+    data_type: date
+    description: Dia útil BR D (com PTAX publicada).
+    data_tests:
+    - not_null
+    - unique
+  - name: day_of_week
+    data_type: integer
+    description: Dia da semana (0=domingo).
+    data_tests:
+    - not_null
+    - accepted_range:
+        arguments:
+          min_value: 1
+          max_value: 5
+  - name: ptax_sell
+    data_type: double
+    description: PTAX venda de D.
+    data_tests:
+    - not_null
+  - name: ptax_buy
+    data_type: double
+    description: PTAX compra de D.
+    data_tests:
+    - not_null
+  - name: fx_ret_1d
+    data_type: double
+    description: log(PTAX_D / PTAX_D-1).
+    data_tests:
+    - accepted_range:
+        arguments:
+          min_value: -0.2
+          max_value: 0.2
+  - name: fx_ret_5d
+    data_type: double
+    description: log(PTAX_D / PTAX_D-5).
+    data_tests:
+    - accepted_range:
+        arguments:
+          min_value: -0.4
+          max_value: 0.4
+  - name: fx_ret_21d
+    data_type: double
+    description: log(PTAX_D / PTAX_D-21).
+    data_tests:
+    - accepted_range:
+        arguments:
+          min_value: -0.6
+          max_value: 0.6
+  - name: fx_vol_21d
+    data_type: double
+    description: Desvio padrão de fx_ret_1d em 21 dias úteis × sqrt(252).
+    data_tests:
+    - accepted_range:
+        arguments:
+          min_value: 0
+          max_value: 2
+  - name: fx_dist_ma21
+    data_type: double
+    description: log(PTAX_D / média móvel 21 d).
+  - name: fx_dist_ma63
+    data_type: double
+    description: log(PTAX_D / média móvel 63 d).
+  - name: fx_spread
+    data_type: double
+    description: Venda - compra em D (NULL em 1994-07-01).
+    data_tests:
+    - accepted_range:
+        arguments:
+          min_value: 0
+          max_value: 0.01
+  - name: fx_spread_bps
+    data_type: double
+    description: Spread em bps.
+  - name: selic_target
+    data_type: double
+    description: Meta Selic vigente em D, % a.a.
+    data_tests:
+    - accepted_range:
+        arguments:
+          min_value: 0
+          max_value: 50
+  - name: selic_eff_aa
+    data_type: double
+    description: Selic efetiva (1178) mais recente disponível (D-1), % a.a.
+  - name: cdi_aa
+    data_type: double
+    description: CDI anualizado mais recente disponível (D-1 ou D-2), % a.a.
+  - name: cdi_age_days
+    data_type: integer
+    description: Dias corridos entre a observação do CDI e D.
+    data_tests:
+    - accepted_range:
+        arguments:
+          min_value: 1
+          max_value: 10
+  - name: dff
+    data_type: double
+    description: "Fed Funds efetivo: última observação já publicada no FRED antes de D (1º dia útil BR após a 1ª divulgação)."
+  - name: dff_age_days
+    data_type: integer
+    description: Idade do DFF (dias corridos). >= 3 pela regra (2º dia útil EUA + 1º dia útil BR seguinte).
+    data_tests:
+    - accepted_range:
+        arguments:
+          min_value: 3
+          max_value: 14
+  - name: dgs2
+    data_type: double
+    description: Treasury 2 anos, última observação já publicada antes de D.
+  - name: dgs2_age_days
+    data_type: integer
+    description: Idade do DGS2 (dias corridos). >= 3 pela regra (2º dia útil EUA + 1º dia útil BR seguinte).
+    data_tests:
+    - accepted_range:
+        arguments:
+          min_value: 3
+          max_value: 14
+  - name: dgs10
+    data_type: double
+    description: 'Juro do Treasury de 10 anos, % a.a.: fechamento do ^TNX (Cboe, Yahoo) do último pregão EUA antes de D. O nome dgs10 foi mantido (até a Fase 5.2 vinha do FRED DGS10).'
+  - name: dgs10_age_days
+    data_type: integer
+    description: D - data do pregão do ^TNX usado.
+    data_tests:
+    - accepted_range:
+        arguments:
+          min_value: 1
+          max_value: 10
+  - name: us_slope_10y_2y
+    data_type: double
+    description: dgs10 (^TNX, Yahoo) - DGS2 (FRED), em pontos percentuais.
+  - name: diff_selic_dff
+    data_type: double
+    description: Meta Selic - DFF.
+  - name: diff_cdi_dff
+    data_type: double
+    description: CDI a.a. - DFF.
+  - name: diff_selic_dgs2
+    data_type: double
+    description: Meta Selic - DGS2.
+  - name: dtwexbgs
+    data_type: double
+    description: Dólar amplo (H.10) da última divulgação até D (disponibilidade, não data da observação).
+  - name: dtwexbgs_ret_5obs
+    data_type: double
+    description: Retorno log do DTWEXBGS em 5 observações.
+  - name: dtwexbgs_obs_date
+    data_type: date
+    description: Data da observação do DTWEXBGS usada.
+  - name: dtwexbgs_available_date
+    data_type: date
+    description: Data de disponibilidade dessa observação (<= D).
+  - name: dtwexbgs_age_days
+    data_type: integer
+    description: D - dtwexbgs_obs_date. >= 4 pela regra H.10 (segunda após a semana da obs + 1º dia útil BR seguinte).
+    data_tests:
+    - accepted_range:
+        arguments:
+          min_value: 4
+          max_value: 21
+  - name: dxy_ice_ret_1d
+    data_type: double
+    description: Retorno log 1 d do DX-Y.NYB (fechamento D-1).
+  - name: dxy_ice_ret_5d
+    data_type: double
+    description: Retorno log 5 d do DX-Y.NYB.
+  - name: dxy_ice_age_days
+    data_type: integer
+    description: Idade.
+    data_tests:
+    - accepted_range:
+        arguments:
+          min_value: 1
+          max_value: 10
+  - name: vix
+    data_type: double
+    description: VIX, fechamento do ^VIX (Cboe, Yahoo) do último pregão EUA antes de D (até a Fase 5.2 vinha do FRED VIXCLS).
+    data_tests:
+    - accepted_range:
+        arguments:
+          min_value: 5
+          max_value: 100
+  - name: vix_chg_5d
+    data_type: double
+    description: Variação do VIX em 5 pregões.
+  - name: vix_age_days
+    data_type: integer
+    description: D - data do pregão do ^VIX (Yahoo) usado.
+    data_tests:
+    - accepted_range:
+        arguments:
+          min_value: 1
+          max_value: 10
+  - name: brent_ret_1d
+    data_type: double
+    description: "Retorno log do Brent no último pregão antes de D: futuro BZ=F (ICE, 1º vencimento, Yahoo), desde 2007-07-30. Até a Fase 5.2 era o spot da EIA via FRED (semanal). Na troca de vencimento o retorno inclui o salto de rolagem."
+  - name: brent_ret_5d
+    data_type: double
+    description: Retorno log do BZ=F em 5 pregões, terminando no último pregão antes de D.
+  - name: brent_age_days
+    data_type: integer
+    description: D - data do pregão do BZ=F (Brent ICE, 1º vencimento, Yahoo) usado; limite max_age_brent = 21.
+    data_tests:
+    - accepted_range:
+        arguments:
+          min_value: 1
+          max_value: 21
+  - name: ibov_ret_1d
+    data_type: double
+    description: Retorno log 1 d do Ibovespa (fechamento D-1, B3 fecha depois da PTAX).
+  - name: ibov_ret_5d
+    data_type: double
+    description: Retorno log 5 d do Ibovespa.
+  - name: ibov_age_days
+    data_type: integer
+    description: Idade.
+    data_tests:
+    - accepted_range:
+        arguments:
+          min_value: 1
+          max_value: 10
+  - name: ewz_ret_1d
+    data_type: double
+    description: Retorno log 1 d do EWZ (D-1).
+  - name: ewz_ret_5d
+    data_type: double
+    description: Retorno log 5 d do EWZ.
+  - name: ewz_age_days
+    data_type: integer
+    description: Idade.
+    data_tests:
+    - accepted_range:
+        arguments:
+          min_value: 1
+          max_value: 10
+  - name: focus_fx_eoy_median
+    data_type: double
+    description: 'Focus: mediana do câmbio fim do ano corrente (boletim publicado até D).'
+    data_tests:
+    - accepted_range:
+        arguments:
+          min_value: 0.5
+          max_value: 20
+  - name: focus_fx_eoy_gap
+    data_type: double
+    description: log(focus_fx_eoy_median / PTAX_D).
+  - name: focus_fx_month_median
+    data_type: double
+    description: 'Focus: mediana do câmbio do mês mais próximo (>= mês de D).'
+    data_tests:
+    - accepted_range:
+        arguments:
+          min_value: 0.5
+          max_value: 20
+  - name: focus_fx_month_reference
+    data_type: date
+    description: Mês de referência dessa mediana.
+  - name: focus_selic_eoy_median
+    data_type: double
+    description: 'Focus: Selic fim do ano corrente; depois do último Copom do ano o Focus deixa de trazer o ano
+      corrente e usamos a meta vigente (flag abaixo).'
+  - name: focus_selic_eoy_is_fallback
+    data_type: boolean
+    description: focus_selic_eoy_median veio da meta vigente (fallback).
+    data_tests:
+    - not_null
+  - name: focus_ipca_eoy_median
+    data_type: double
+    description: 'Focus: IPCA do ano corrente.'
+  - name: real_rate_exante
+    data_type: double
+    description: Meta Selic - Focus IPCA do ano.
+  - name: focus_fx_eoy_bulletin_date
+    data_type: date
+    description: Data (Data do Olinda) do boletim usado.
+  - name: focus_fx_eoy_available_date
+    data_type: date
+    description: Disponibilidade desse boletim (<= D).
+  - name: focus_fx_month_bulletin_date
+    data_type: date
+    description: Idem, câmbio mensal.
+  - name: focus_fx_month_available_date
+    data_type: date
+    description: Idem.
+  - name: focus_selic_bulletin_date
+    data_type: date
+    description: Idem, Selic anual.
+  - name: focus_selic_available_date
+    data_type: date
+    description: Idem.
+  - name: focus_ipca_bulletin_date
+    data_type: date
+    description: Idem, IPCA anual.
+  - name: focus_ipca_available_date
+    data_type: date
+    description: Idem.
+  - name: focus_age_days
+    data_type: integer
+    description: D - focus_fx_eoy_bulletin_date.
+    data_tests:
+    - accepted_range:
+        arguments:
+          min_value: 3
+          max_value: 21
+  - name: ipca_mom_pct
+    data_type: double
+    description: IPCA mensal do último mês divulgado até D.
+  - name: ipca_12m_pct
+    data_type: double
+    description: IPCA 12 meses do último mês divulgado até D.
+  - name: ipca_ref_month
+    data_type: date
+    description: Mês de referência desse IPCA.
+  - name: ipca_available_date
+    data_type: date
+    description: Disponibilidade (regra dia 15 de M+1).
+  - name: ipca_days_since_release
+    data_type: integer
+    description: D - ipca_available_date.
+    data_tests:
+    - accepted_range:
+        arguments:
+          min_value: 0
+          max_value: 45
+  - name: is_complete
+    data_type: boolean
+    description: Todas as features principais preenchidas (filtro do ML; não olha os alvos).
+    data_tests:
+    - not_null
+  - name: target_date_1d
+    data_type: date
+    description: Dia útil D+1 do calendário (inclui o projetado).
+  - name: target_date_5d
+    data_type: date
+    description: Dia útil D+5 do calendário (inclui o projetado).
+  - name: target_ret_1d
+    data_type: double
+    description: 'ALVO: log(PTAX_D+1 / PTAX_D). NULL se D+1 ainda não existe.'
+    data_tests:
+    - accepted_range:
+        arguments:
+          min_value: -0.2
+          max_value: 0.2
+  - name: target_ret_5d
+    data_type: double
+    description: 'ALVO: log(PTAX_D+5 / PTAX_D). NULL se D+5 ainda não existe.'
+    data_tests:
+    - accepted_range:
+        arguments:
+          min_value: -0.4
+          max_value: 0.4
+  - name: target_up_1d
+    data_type: boolean
+    description: 'ALVO: target_ret_1d > 0.'
+  - name: target_up_5d
+    data_type: boolean
+    description: 'ALVO: target_ret_5d > 0.'
