@@ -103,6 +103,50 @@ def test_404_returned_when_in_ok_status(no_sleep):
     assert r.status == 404 and s.calls == 1
 
 
+@pytest.mark.parametrize("body", ['[{"data": "24/11/2026", "valor": "5.7', "", "{", "[1,]"])
+def test_200_invalid_json_is_retried_then_succeeds(no_sleep, body):
+    s = FakeSession([resp(200, body), resp(200, "[1]")])
+    r = get_with_retry(s, "https://x/y", {}, policy=FAST)
+    assert r.json() == [1] and s.calls == 2 and len(no_sleep) == 1
+
+
+def test_200_truncated_json_exhausts_attempts_message_has_no_body(no_sleep):
+    s = FakeSession([resp(200, '[{"data": "24/11/2026", "valor": "SECRETBODY')] * 3)
+    with pytest.raises(RuntimeError, match="invalid JSON body") as ei:
+        get_with_retry(s, "https://x/y?api_key=SUPERSECRET", {}, policy=FAST)
+    assert "SECRETBODY" not in str(ei.value) and "SUPERSECRET" not in str(ei.value)
+    assert s.calls == 3
+
+
+def test_404_html_in_ok_status_fails_fast(no_sleep):
+    s = FakeSession([resp(404, "<html>Not Found</html>", "text/html", url="https://x/y?api_key=SUPERSECRET")] * 3)
+    with pytest.raises(HttpError) as ei:
+        get_with_retry(s, "https://x/y", {}, policy=FAST, ok_status=frozenset({200, 404}))
+    assert ei.value.status == 404 and s.calls == 1 and no_sleep == []
+    assert "content-type" in str(ei.value) and "SUPERSECRET" not in str(ei.value)
+
+
+def test_404_json_ctype_but_invalid_body_fails_fast(no_sleep):
+    s = FakeSession([resp(404, "{trunc")] * 3)
+    with pytest.raises(HttpError, match="invalid JSON"):
+        get_with_retry(s, "https://x/y", {}, policy=FAST, ok_status=frozenset({200, 404}))
+    assert s.calls == 1
+
+
+def test_404_json_not_found_still_returned(no_sleep):
+    body = '{"erro": {"statusCode": 404, "detail": "Value(s) not found"}}'
+    s = FakeSession([resp(404, body, "application/json;charset=UTF-8")])
+    r = get_with_retry(s, "https://x/y", {}, policy=FAST, ok_status=frozenset({200, 404}))
+    assert r.status == 404 and r.json()["erro"]["statusCode"] == 404 and s.calls == 1
+
+
+def test_expect_json_false_returns_non_json_body(no_sleep):
+    s = FakeSession([resp(200, "a,b;1,2", "text/csv"), resp(200, "", "text/plain")])
+    assert get_with_retry(s, "https://x/y", {}, policy=FAST, expect_json=False).text == "a,b;1,2"
+    assert get_with_retry(s, "https://x/y", {}, policy=FAST, expect_json=False).text == ""
+    assert s.calls == 2 and no_sleep == []
+
+
 def test_network_exception_retried_and_message_has_no_secret(no_sleep):
     secret_exc = requests.ConnectionError("failed for https://x/y?api_key=SUPERSECRET")
     s = FakeSession([secret_exc] * 3)

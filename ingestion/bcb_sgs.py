@@ -10,7 +10,8 @@ See ingestion/README.md for the API findings this module relies on. Key facts:
 * A window with no observations returns HTTP 404 {"erro": {... "Value(s) not found"}}.
 * Rows are only business days: [{"data": "dd/mm/aaaa", "valor": "5.7446"}], value as string.
 * An aggressive client gets a WAF page (HTTP 200, text/html "Requisicao invalida");
-  it is retried with backoff and requests are paced.
+  it is retried with backoff and requests are paced. A 200 with truncated/invalid JSON is
+  retried the same way; a 404 that is not JSON (CDN error page) fails fast.
 
 Usage:
     python -m ingestion.bcb_sgs --series 1 10813 --start 1984-01-01   # full backfill
@@ -21,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -91,7 +93,8 @@ class LoadStats:
 
     series_code: int
     windows: int
-    fetched: int
+    fetched: int  # raw records returned by the API (sum over windows)
+    duplicates: int  # records dropped by the in-window dedupe on (series_code, date)
     inserted: int
     updated: int
     unchanged: int
@@ -120,7 +123,11 @@ def build_params(window: Window) -> dict[str, str]:
 
 
 def fetch_window(session: requests.Session, code: int, window: Window) -> tuple[HttpResponse, list[dict[str, Any]]]:
-    """Fetch one window; a 404 'not found' means no observations and yields []."""
+    """Fetch one window; a 404 'not found' means no observations and yields [].
+
+    get_with_retry guarantees a parseable JSON body here (bad 200 bodies are retried,
+    non-JSON 404 pages raise HttpError), so resp.json() cannot fail.
+    """
     resp = get_with_retry(
         session, BASE_URL.format(code=code), build_params(window), ok_status=frozenset({200, 404})
     )
@@ -134,13 +141,34 @@ def fetch_window(session: requests.Session, code: int, window: Window) -> tuple[
     return resp, body
 
 
-def parse_records(code: int, records: list[dict[str, Any]]) -> list[tuple[int, date, float, str]]:
-    """Validate and type raw SGS records -> (series_code, date, value, value_raw)."""
+def parse_record(code: int, rec: dict[str, Any]) -> tuple[int, date, float, str]:
+    """Validate and type one raw SGS record; raises KeyError/ValueError on bad input."""
+    raw_date, raw_value = rec["data"], rec["valor"]
+    obs_date = datetime.strptime(raw_date, API_DATE_FMT).date()
+    value = float(raw_value)
+    if not math.isfinite(value):  # float() happily accepts "NaN", "inf", "-Infinity"
+        raise ValueError(f"non-finite value {raw_value!r}")
+    return code, obs_date, value, str(raw_value)
+
+
+def parse_records(
+    code: int, records: list[dict[str, Any]], window: Window | None = None
+) -> list[tuple[int, date, float, str]]:
+    """Validate and type raw SGS records -> (series_code, date, value, value_raw).
+
+    Any bad record fails the whole window loudly, re-raising the same exception type with
+    the series code, window and offending record (SGS payloads carry no secrets).
+    """
     rows = []
-    for rec in records:
-        raw_date, raw_value = rec["data"], rec["valor"]
-        obs_date = datetime.strptime(raw_date, API_DATE_FMT).date()
-        rows.append((code, obs_date, float(raw_value), str(raw_value)))
+    for idx, rec in enumerate(records):
+        try:
+            rows.append(parse_record(code, rec))
+        except (KeyError, ValueError, TypeError) as exc:
+            where = f"{window.start}..{window.end}" if window else "?"
+            msg = (f"series {code} window {where}: bad record #{idx} {str(rec)[:200]} "
+                   f"({type(exc).__name__}: {exc})")
+            base = next(t for t in (KeyError, TypeError, ValueError) if isinstance(exc, t))
+            raise base(msg) from exc
     return rows
 
 
@@ -262,18 +290,21 @@ def ingest_series(
     eff_start = resolve_start(con, code, start, lookback_days)
     windows = split_windows(eff_start, end)
     logger.info("series %d (%s): %s..%s in %d window(s)", code, SERIES_CATALOG.get(code, "?"), eff_start, end, len(windows))
-    fetched = inserted = updated = unchanged = 0
+    fetched = duplicates = inserted = updated = unchanged = 0
     for i, window in enumerate(windows):
         if i:
             time.sleep(REQUEST_PAUSE_S)
         resp, records = fetch_window(session, code, window)
         path = persist_bronze(code, window, run_ts, resp, records)
-        frame = build_frame(path, parse_records(code, records), run_ts)
+        frame = build_frame(path, parse_records(code, records, window), run_ts)
+        dup = len(records) - len(frame)
         ins, upd, unch = load_frame(con, frame)
-        logger.info("series %d window %s..%s: %d records (ins=%d upd=%d same=%d) -> %s",
-                    code, window.start, window.end, len(records), ins, upd, unch, path.name)
-        fetched, inserted, updated, unchanged = fetched + len(frame), inserted + ins, updated + upd, unchanged + unch
-    stats = LoadStats(code, len(windows), fetched, inserted, updated, unchanged)
+        logger.info("series %d window %s..%s: %d records, %d dup dropped (ins=%d upd=%d same=%d) -> %s",
+                    code, window.start, window.end, len(records), dup, ins, upd, unch, path.name)
+        fetched, duplicates = fetched + len(records), duplicates + dup
+        inserted, updated, unchanged = inserted + ins, updated + upd, unchanged + unch
+    # Invariant: fetched == duplicates + inserted + updated + unchanged.
+    stats = LoadStats(code, len(windows), fetched, duplicates, inserted, updated, unchanged)
     logger.info("series %d done: %s", code, stats)
     return stats
 
@@ -301,7 +332,7 @@ def main(argv: list[str] | None = None) -> int:
         ensure_table(con)
         results = [ingest_series(con, session, code, args.start, end, args.lookback_days) for code in args.series]
     for s in results:
-        print(f"series={s.series_code} windows={s.windows} fetched={s.fetched} "
+        print(f"series={s.series_code} windows={s.windows} fetched={s.fetched} duplicates={s.duplicates} "
               f"inserted={s.inserted} updated={s.updated} unchanged={s.unchanged}")
     return 0
 

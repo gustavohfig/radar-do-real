@@ -19,7 +19,10 @@ from ingestion.bcb_sgs import (
     split_windows,
     upsert,
 )
-from ingestion.common import PROJECT_ROOT, HttpResponse
+from types import SimpleNamespace
+
+from ingestion import common
+from ingestion.common import PROJECT_ROOT, HttpError, HttpResponse
 
 RUN_TS = datetime(2026, 11, 27, 1, 0, tzinfo=timezone.utc)
 FAKE_PATH = PROJECT_ROOT / "data" / "bronze" / "bcb_sgs" / "serie=1" / "fake.json"
@@ -107,11 +110,52 @@ def test_parse_missing_key_raises():
         parse_records(1, [{"data": "26/11/2026"}])
 
 
-@pytest.mark.xfail(reason="parse_records accepts 'NaN'/'inf' as valid floats (reported as sugestão)", strict=True)
-@pytest.mark.parametrize("raw", ["NaN", "inf"])
+@pytest.mark.parametrize("raw", ["NaN", "nan", "inf", "-Infinity"])
 def test_parse_rejects_non_finite(raw):
     with pytest.raises(ValueError):
         parse_records(1, [{"data": "26/11/2026", "valor": raw}])
+
+
+def test_parse_null_value_is_type_error_with_context():
+    with pytest.raises(TypeError, match=r"series 1 window 2026-11-21\.\.2026-11-22: bad record #1"):
+        parse_records(1, [{"data": "21/11/2026", "valor": "5.7"}, {"data": "22/11/2026", "valor": None}], W)
+
+
+@pytest.mark.parametrize("rec,exc", [
+    ({"data": "2026-11-26", "valor": "5.7"}, ValueError),
+    ({"data": "26/11/2026", "valor": "NaN"}, ValueError),
+    ({"data": "26/11/2026"}, KeyError),
+    ({"data": None, "valor": "5.7"}, TypeError),
+    ("not-a-dict", TypeError),
+])
+def test_parse_error_message_has_series_window_and_record(rec, exc):
+    with pytest.raises(exc) as ei:
+        parse_records(10813, [{"data": "21/11/2026", "valor": "5.7"}, rec], W)
+    msg = str(ei.value)
+    assert "series 10813" in msg and "window 2026-11-21..2026-11-22" in msg and "bad record #1" in msg
+    assert str(rec)[:20] in msg
+    assert isinstance(ei.value.__cause__, exc)
+
+
+def test_parse_error_record_is_truncated():
+    rec = {"valor": "5.7", "data": "x" * 1000}
+    with pytest.raises(ValueError) as ei:
+        parse_records(1, [rec], W)
+    record_part = str(ei.value).split("bad record #0 ", 1)[1].split(" (ValueError", 1)[0]
+    assert len(record_part) == 200 and record_part == str(rec)[:200]
+
+
+@pytest.mark.xfail(reason="inner exception text (strptime) echoes the full raw value, so the whole "
+                          "message is unbounded (reported as sugestão)", strict=True)
+def test_parse_error_message_is_bounded():
+    with pytest.raises(ValueError) as ei:
+        parse_records(1, [{"data": "x" * 1000, "valor": "5.7"}], W)
+    assert len(str(ei.value)) < 600
+
+
+def test_parse_error_without_window():
+    with pytest.raises(ValueError, match=r"series 1 window \?: bad record #0"):
+        parse_records(1, [{"data": "bad", "valor": "1"}])
 
 
 # ---- fetch_window -----------------------------------------------------------
@@ -147,6 +191,46 @@ def test_fetch_200_non_list_raises(monkeypatch):
     _fake_get(monkeypatch, 200, '{"foo": 1}')
     with pytest.raises(RuntimeError, match="unexpected payload"):
         fetch_window(None, 1, W)
+
+
+class _Session:
+    """Fake requests.Session feeding canned responses to the real get_with_retry."""
+
+    def __init__(self, *responses):
+        self.responses, self.calls = list(responses), 0
+
+    def get(self, url, params=None, timeout=None):
+        assert timeout is not None
+        self.calls += 1
+        status, ctype, text = self.responses.pop(0)
+        return SimpleNamespace(status_code=status, text=text, headers={"Content-Type": ctype}, url=url)
+
+
+@pytest.fixture
+def no_retry_sleep(monkeypatch):
+    sleeps: list[float] = []
+    monkeypatch.setattr(common.time, "sleep", lambda s: sleeps.append(s))
+    return sleeps
+
+
+def test_fetch_real_retry_404_json_not_found_is_empty(no_retry_sleep):
+    s = _Session((404, "application/json", '{"erro": {"statusCode": 404, "detail": "Value(s) not found"}}'))
+    resp, recs = fetch_window(s, 1, W)
+    assert recs == [] and resp.status == 404 and s.calls == 1 and no_retry_sleep == []
+
+
+def test_fetch_real_retry_404_html_fails_fast(no_retry_sleep):
+    s = _Session(*[(404, "text/html", "<html>Not Found</html>")] * 6)
+    with pytest.raises(HttpError) as ei:
+        fetch_window(s, 1, W)
+    assert ei.value.status == 404 and s.calls == 1 and no_retry_sleep == []
+
+
+def test_fetch_real_retry_truncated_200_then_ok(no_retry_sleep):
+    s = _Session((200, "application/json", '[{"data": "24/11/2026", "va'),
+                 (200, "application/json", '[{"data": "24/11/2026", "valor": "5.70"}]'))
+    resp, recs = fetch_window(s, 1, W)
+    assert recs == [{"data": "24/11/2026", "valor": "5.70"}] and s.calls == 2 and len(no_retry_sleep) == 1
 
 
 # ---- upsert / idempotency ---------------------------------------------------
@@ -271,3 +355,49 @@ def test_ingest_series_twice_is_idempotent(con, monkeypatch, tmp_path):
     assert count(con) == 2
     files = list((tmp_path / "data" / "bronze").rglob("*.json"))
     assert len(files) == 2  # one immutable file per run/window, none overwritten
+    for s in (s1, s2):
+        assert s.duplicates == 0
+        assert s.fetched == s.duplicates + s.inserted + s.updated + s.unchanged
+
+
+def test_ingest_series_counts_duplicates_invariant(con, monkeypatch, tmp_path):
+    payload = [
+        {"data": "24/11/2026", "valor": "5.7000"},
+        {"data": "25/11/2026", "valor": "5.7100"},
+        {"data": "25/11/2026", "valor": "5.7200"},  # repeated date: dropped, last wins
+        {"data": "26/11/2026", "valor": "5.7300"},
+        {"data": "26/11/2026", "valor": "5.7300"},  # exact duplicate
+    ]
+
+    def fake_fetch(session, code, window):
+        return HttpResponse(200, "https://x", "application/json", json.dumps(payload)), list(payload)
+
+    monkeypatch.setattr(bcb_sgs, "fetch_window", fake_fetch)
+    monkeypatch.setattr(bcb_sgs, "BRONZE_DIR", tmp_path / "data" / "bronze")
+    monkeypatch.setattr(bcb_sgs, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(bcb_sgs.time, "sleep", lambda s: None)
+
+    s1 = bcb_sgs.ingest_series(con, None, 1, date(2026, 11, 20), date(2026, 11, 26))
+    assert (s1.windows, s1.fetched, s1.duplicates, s1.inserted, s1.updated, s1.unchanged) == (1, 5, 2, 3, 0, 0)
+    s2 = bcb_sgs.ingest_series(con, None, 1, date(2026, 11, 20), date(2026, 11, 26))
+    assert (s2.fetched, s2.duplicates, s2.inserted, s2.updated, s2.unchanged) == (5, 2, 0, 0, 3)
+    for s in (s1, s2):
+        assert s.fetched == s.duplicates + s.inserted + s.updated + s.unchanged
+    assert count(con) == 3
+    assert con.execute("SELECT value_raw FROM bronze.bcb_sgs WHERE date = DATE '2026-11-25'").fetchone()[0] == "5.7200"
+
+
+def test_ingest_series_parse_error_writes_bronze_but_no_rows(con, monkeypatch, tmp_path):
+    payload = [{"data": "24/11/2026", "valor": "5.7000"}, {"data": "25/11/2026", "valor": None}]
+
+    def fake_fetch(session, code, window):
+        return HttpResponse(200, "https://x", "application/json", json.dumps(payload)), list(payload)
+
+    monkeypatch.setattr(bcb_sgs, "fetch_window", fake_fetch)
+    monkeypatch.setattr(bcb_sgs, "BRONZE_DIR", tmp_path / "data" / "bronze")
+    monkeypatch.setattr(bcb_sgs, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(bcb_sgs.time, "sleep", lambda s: None)
+    with pytest.raises(TypeError, match="series 1 window 2026-11-20..2026-11-26: bad record #1"):
+        bcb_sgs.ingest_series(con, None, 1, date(2026, 11, 20), date(2026, 11, 26))
+    assert count(con) == 0
+    assert len(list((tmp_path / "data" / "bronze").rglob("*.json"))) == 1  # orphan bronze file, as documented

@@ -101,11 +101,13 @@ def get_with_retry(
     ok_status: frozenset[int] = frozenset({200}),
     expect_json: bool = True,
 ) -> HttpResponse:
-    """GET with timeout and retry/backoff on network errors, 429/5xx and non-JSON bodies.
+    """GET with timeout and retry/backoff on network errors, 429/5xx and bad 2xx bodies.
 
     Statuses in `ok_status` are returned to the caller; other 4xx raise HttpError immediately.
-    A 200 with an HTML body (e.g. a WAF block page) is treated as retryable when
-    `expect_json` is set.
+    With `expect_json`, a 2xx whose body is not valid JSON (HTML WAF block page, truncated or
+    corrupted JSON) is treated as transient and retried. A non-2xx status in `ok_status` (e.g.
+    404) with a non-JSON body is not the API talking (it is a CDN/routing error page): it is
+    deterministic, so it raises HttpError at once instead of burning the whole retry budget.
     """
     last_error = "unknown error"
     for attempt in range(1, policy.attempts + 1):
@@ -114,9 +116,12 @@ def get_with_retry(
             full_url = redact_url(resp.url)
             ctype = resp.headers.get("Content-Type", "")
             if resp.status_code in ok_status:
-                if not expect_json or "json" in ctype.lower():
+                problem = _json_body_problem(ctype, resp.text) if expect_json else None
+                if problem is None:
                     return HttpResponse(resp.status_code, full_url, ctype, resp.text)
-                last_error = f"unexpected content-type {ctype!r} (likely WAF/rate-limit page)"
+                if not 200 <= resp.status_code < 300:
+                    raise HttpError(resp.status_code, resp.url, f"{problem}: {resp.text}")
+                last_error = problem
             elif resp.status_code in RETRYABLE_STATUS:
                 last_error = f"HTTP {resp.status_code}"
             else:
@@ -132,6 +137,17 @@ def get_with_retry(
             )
             time.sleep(wait)
     raise RuntimeError(f"GET {redact_url(url)} failed after {policy.attempts} attempts: {last_error}")
+
+
+def _json_body_problem(content_type: str, text: str) -> str | None:
+    """Why a response body is not usable JSON, or None if it is."""
+    if "json" not in content_type.lower():
+        return f"unexpected content-type {content_type!r} (likely WAF/rate-limit page)"
+    try:
+        json.loads(text)
+    except ValueError as exc:  # JSONDecodeError subclasses ValueError
+        return f"invalid JSON body ({type(exc).__name__} at char {getattr(exc, 'pos', '?')}; likely truncated)"
+    return None
 
 
 def write_immutable_json(path: Path, payload: dict[str, Any]) -> None:

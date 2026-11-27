@@ -7,3 +7,21 @@ Pipeline de engenharia de dados que coleta o histórico do dólar (PTAX/BCB), da
 **Stack:** Python, DuckDB, dbt, GitHub Actions, Streamlit.
 
 **Nota honesta:** prever a direção do câmbio é difícil e o mercado é, em grande parte, imprevisível no curto prazo. Por isso, o modelo é sempre comparado com um baseline ingênuo (ex.: "amanhã igual a hoje"); se não superar o baseline, isso será reportado.
+
+## Desenvolvimento
+
+Requer Python 3.12.
+
+```bash
+python -m venv .venv
+.venv/Scripts/python.exe -m pip install -r requirements-dev.txt   # Windows (no Linux/macOS: .venv/bin/python)
+```
+
+`requirements-dev.txt` inclui as dependências de produção (`requirements.txt`) e as de teste (pytest).
+
+Testes:
+
+```bash
+.venv/Scripts/python.exe -m pytest tests -m "not network"   # testes de unidade, sem rede
+.venv/Scripts/python.exe -m pytest tests -m network         # integração: chama a API real do BCB
+```
