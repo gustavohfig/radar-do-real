@@ -1,0 +1,9 @@
+# Radar do Real
+
+> **Em construção**
+
+Pipeline de engenharia de dados que coleta o histórico do dólar (PTAX/BCB), dados macro do Brasil e do mundo (FRED, Focus) e notícias, usa um LLM (Gemini free tier) para classificar notícias e explicar a previsão, e prevê a tendência USD/BRL para os próximos dias.
+
+**Stack:** Python, DuckDB, dbt, GitHub Actions, Streamlit.
+
+**Nota honesta:** prever a direção do câmbio é difícil e o mercado é, em grande parte, imprevisível no curto prazo. Por isso, o modelo é sempre comparado com um baseline ingênuo (ex.: "amanhã igual a hoje"); se não superar o baseline, isso será reportado.
