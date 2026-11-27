@@ -102,7 +102,7 @@ O `run_all` não para na primeira falha: registra o erro, segue para a próxima 
 
 **Datas "de hoje"** (fim padrão do intervalo pedido e, portanto, o `<fim>` no nome dos arquivos bronze) usam o calendário de `America/Sao_Paulo` em todas as fontes (`common.today_br()`). O carimbo `<ts>` no início do nome e o `loaded_at` continuam em UTC (são instantes, com sufixo `Z`).
 
-**Chave duplicada no frame**: `bronze_upsert.upsert_frame` recusa um frame com chave natural repetida (`DuplicateKeyError`, que é `ValueError` e `duckdb.IntegrityError`) antes de qualquer escrita. Os módulos já deduplicam (última ocorrência vence) antes de chamar o upsert; o erro só aparece se essa etapa for esquecida. Se o `ROLLBACK` falhar, a falha é logada e a exceção original é que sobe.
+**Chave duplicada no frame**: `bronze_upsert.upsert_frame` recusa um frame com chave natural repetida (`DuplicateKeyError`, que é `ValueError` e `duckdb.IntegrityError`) antes de qualquer escrita. Os módulos já deduplicam (última ocorrência vence) antes de chamar o upsert; o erro só aparece se essa etapa for esquecida. Se o `ROLLBACK` falhar, a falha é logada e a exceção original é que sobe. Se o erro vier do próprio `COMMIT`, o DuckDB já encerrou a transação: o `ROLLBACK` seguinte ("no transaction is active") é esperado e vai só para o log em DEBUG.
 
 As fontes novas seguem o contrato do SGS: o JSON bruto vai para `data/bronze/<fonte>/...` (imutável, `{"metadata", "response"}`, gravado antes da transação), cada página ou requisição é commitada separadamente, o upsert só altera uma linha quando o payload bruto muda, e `source_file`/`loaded_at` têm a mesma semântica. As métricas do CLI obedecem `fetched = duplicates + inserted + updated + unchanged`.
 

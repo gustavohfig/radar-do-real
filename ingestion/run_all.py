@@ -1,8 +1,9 @@
 """Run every bronze ingestion in sequence (entry point for the daily GitHub Actions job).
 
 Order: BCB SGS (one series at a time, paused, because of the BCB WAF; a failing series is
-logged and the next one still runs) -> BCB Focus -> FRED -> Yahoo. A failing source is logged and the next one still runs; the exit code is 1 if any
-source failed, so CI marks the run red without losing the sources that worked.
+logged and the next one still runs) -> BCB Focus -> FRED -> Yahoo. A failing source is
+logged and the next one still runs; the exit code is 1 if any source failed, so CI marks
+the run red without losing the sources that worked.
 
 Usage:
     python -m ingestion.run_all

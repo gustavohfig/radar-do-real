@@ -305,10 +305,136 @@ def test_keyboard_interrupt_with_failing_rollback_is_still_keyboard_interrupt(co
     con.execute("ROLLBACK")
 
 
-def test_relative_source_and_stamp_frame_accept_root(tmp_path):
+def test_relative_source_and_stamp_frame_follow_patched_project_root(monkeypatch, tmp_path):
+    """Lineage always resolves against bronze_upsert.PROJECT_ROOT (the single patch point in tests)."""
     path = tmp_path / "data" / "bronze" / "x" / "f.json"
-    assert relative_source(path, tmp_path) == "data/bronze/x/f.json"
-    f = stamp_frame(pd.DataFrame({"a": [1]}), path, T1, root=tmp_path)
-    assert f.loc[0, "source_file"] == "data/bronze/x/f.json"
-    with pytest.raises(ValueError):  # outside the default root
+    with pytest.raises(ValueError):  # outside the real project root
         relative_source(path)
+    monkeypatch.setattr(bronze_upsert, "PROJECT_ROOT", tmp_path)
+    assert relative_source(path) == "data/bronze/x/f.json"
+    f = stamp_frame(pd.DataFrame({"a": [1]}), path, T1)
+    assert f.loc[0, "source_file"] == "data/bronze/x/f.json"
+
+
+def test_root_kwarg_was_removed():
+    with pytest.raises(TypeError):
+        relative_source(PROJECT_ROOT / "f.json", PROJECT_ROOT)  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        stamp_frame(pd.DataFrame({"a": [1]}), PROJECT_ROOT / "f.json", T1, root=PROJECT_ROOT)  # type: ignore[call-arg]
+
+
+# ---- Phase 3.1 review fixes: COMMIT errors, single uniqueness check ------------------
+
+def test_commit_error_propagates_and_failed_rollback_is_debug_only(con, caplog):
+    """COMMIT fails, then the best-effort ROLLBACK fails too: original error up, ROLLBACK noise at DEBUG."""
+    spy = SpyConnection(con, fail_on=("COMMIT", "ROLLBACK"), error=duckdb.TransactionException("commit boom"))
+
+    with caplog.at_level("DEBUG", logger="ingestion.bronze_upsert"):
+        with pytest.raises(duckdb.TransactionException, match="commit boom"):
+            run_in_transaction(spy, lambda: spy.execute(INSERT_A))
+    assert [s.split()[0] for s in spy.sql] == ["BEGIN", "INSERT", "COMMIT", "ROLLBACK"]
+    records = [r for r in caplog.records if r.name == "ingestion.bronze_upsert"]
+    assert [r.levelname for r in records] == ["DEBUG"]
+    assert "ROLLBACK after failed COMMIT" in records[0].getMessage()
+    assert records[0].exc_info is not None  # the rollback error stays inspectable at DEBUG
+    assert not any(r.levelno >= 30 for r in records)  # nothing at WARNING/ERROR
+    assert "ROLLBACK failed" not in caplog.text
+    con.execute("ROLLBACK")  # the spy blocked both; clean up the real connection
+    assert table_rows(con) == []
+
+
+def test_commit_error_with_working_rollback_logs_nothing(con, caplog):
+    spy = SpyConnection(con, fail_on="COMMIT", error=duckdb.TransactionException("commit boom"))
+    with caplog.at_level("DEBUG", logger="ingestion.bronze_upsert"):
+        with pytest.raises(duckdb.TransactionException, match="commit boom"):
+            run_in_transaction(spy, lambda: spy.execute(INSERT_A))
+    assert spy.sql[-1] == "ROLLBACK"  # rollback attempted and reached DuckDB
+    assert caplog.records == []
+    assert table_rows(con) == [] and no_open_transaction(con)
+
+
+def test_real_duckdb_commit_conflict_propagates_without_error_log(con, caplog):
+    """Real DuckDB: a commit-time PK conflict ends the transaction; the follow-up ROLLBACK is DEBUG noise."""
+    writer, other = con.cursor(), con.cursor()
+    other.execute("BEGIN TRANSACTION")
+    other.execute(INSERT_A)
+
+    def fn():
+        writer.execute(INSERT_A.replace("1, '1'", "2, '2'"))  # same key ('A', 2026-01-01)
+        other.execute("COMMIT")  # the other transaction wins the key first
+
+    with caplog.at_level("DEBUG", logger="ingestion.bronze_upsert"):
+        with pytest.raises(duckdb.TransactionException, match="Failed to commit"):
+            run_in_transaction(writer, fn)
+    levels = [r.levelname for r in caplog.records if r.name == "ingestion.bronze_upsert"]
+    assert levels == ["DEBUG"]
+    assert "ROLLBACK failed" not in caplog.text
+    assert con.execute(f"SELECT value FROM {TABLE}").fetchall() == [(1.0,)]
+    assert no_open_transaction(writer)
+
+
+def test_fn_error_with_failed_rollback_still_logs_at_error(con, caplog):
+    """Regression guard: the DEBUG downgrade applies only to COMMIT errors."""
+    spy = SpyConnection(con, fail_on="ROLLBACK")
+
+    def fn():
+        raise ValueError("fn boom")
+
+    with caplog.at_level("DEBUG", logger="ingestion.bronze_upsert"):
+        with pytest.raises(ValueError, match="fn boom"):
+            run_in_transaction(spy, fn)
+    assert [r.levelname for r in caplog.records] == ["ERROR"]
+    assert "COMMIT" not in [s.split()[0] for s in spy.sql]  # COMMIT never attempted after fn failed
+    con.execute("ROLLBACK")
+
+
+@pytest.fixture
+def check_spy(monkeypatch):
+    calls: list[tuple[int, list[str]]] = []
+    real = bronze_upsert.check_unique_keys
+
+    def spy(frame_, key_cols):
+        calls.append((len(frame_), list(key_cols)))
+        return real(frame_, key_cols)
+
+    monkeypatch.setattr(bronze_upsert, "check_unique_keys", spy)
+    return calls
+
+
+def test_upsert_frame_checks_unique_keys_exactly_once(con, check_spy):
+    assert upsert_frame(con, TABLE, frame(ROWS), KEY, "raw") == UpsertCounts(3, 0, 0)
+    assert check_spy == [(3, KEY)]
+
+
+def test_upsert_rows_direct_checks_unique_keys_exactly_once(con, check_spy):
+    assert upsert_rows(con, TABLE, frame(ROWS), KEY, "raw") == UpsertCounts(3, 0, 0)
+    assert check_spy == [(3, KEY)]
+
+
+def test_empty_frame_skips_unique_check(con, check_spy):
+    upsert_frame(con, TABLE, frame([]), KEY, "raw")
+    upsert_rows(con, TABLE, frame([]), KEY, "raw")
+    assert check_spy == []
+
+
+@pytest.mark.parametrize(
+    "rows, expected",
+    [
+        ([("A", date(2026, 1, 1), 1.0, "1")] * 2, 1),
+        ([("A", date(2026, 1, 1), 1.0, "1")] * 4, 3),
+        ([("A", date(2026, 1, 1), 1.0, "1")] * 2 + [("B", date(2026, 1, 1), 1.0, "1")] * 3, 3),
+        ([("A", date(2026, 1, 1), 1.0, "1"), ("A", date(2026, 1, 1), 2.0, "2"), ("A", date(2026, 1, 2), 3.0, "3")], 1),
+    ],
+)
+def test_duplicate_count_is_repeats_beyond_first(rows, expected):
+    with pytest.raises(DuplicateKeyError, match=rf"frame has {expected} duplicate key\(s\) on \['k', 'd'\]"):
+        check_unique_keys(frame(rows), KEY)
+
+
+def test_duplicate_sample_lists_repeats_only_and_caps_at_three():
+    rows = [("A", date(2026, 1, 1), 1.0, "1")] * 2 + [("B", date(2026, 1, 1), 1.0, "1")] * 4
+    with pytest.raises(DuplicateKeyError) as exc:
+        check_unique_keys(frame(rows), KEY)
+    msg = str(exc.value)
+    assert "frame has 4 duplicate key(s)" in msg
+    assert msg.count("{'k': ") == 3  # head(3) of the repeats

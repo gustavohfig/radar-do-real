@@ -43,26 +43,26 @@ class UpsertCounts:
                             self.unchanged + other.unchanged)
 
 
-def relative_source(path: Path, root: Path | None = None) -> str:
-    """Bronze file path relative to `root` (default: the project root), POSIX style (lineage column)."""
-    return path.relative_to(PROJECT_ROOT if root is None else root).as_posix()
+def relative_source(path: Path) -> str:
+    """Bronze file path relative to the project root, POSIX style (lineage column)."""
+    return path.relative_to(PROJECT_ROOT).as_posix()
 
 
-def stamp_frame(frame: pd.DataFrame, path: Path, run_ts: datetime, root: Path | None = None) -> pd.DataFrame:
-    """Add the lineage columns source_file (relative to `root`) and loaded_at (naive UTC)."""
+def stamp_frame(frame: pd.DataFrame, path: Path, run_ts: datetime) -> pd.DataFrame:
+    """Add the lineage columns source_file (relative to the project root) and loaded_at (naive UTC)."""
     frame = frame.copy()
-    frame["source_file"] = relative_source(path, root)
+    frame["source_file"] = relative_source(path)
     frame["loaded_at"] = run_ts.replace(tzinfo=None)
     return frame
 
 
 def check_unique_keys(frame: pd.DataFrame, key_cols: list[str]) -> None:
     """Raise DuplicateKeyError if `frame` repeats any `key_cols` combination."""
-    dup = frame.duplicated(key_cols, keep=False)
+    dup = frame.duplicated(key_cols, keep="first")  # True for every repeat after the first
     if dup.any():
         sample = frame.loc[dup, key_cols].head(3).to_dict("records")
         raise DuplicateKeyError(
-            f"frame has {int(frame.duplicated(key_cols).sum())} duplicate key(s) on {key_cols}; "
+            f"frame has {int(dup.sum())} duplicate key(s) on {key_cols}; "
             f"deduplicate before upserting (e.g. {sample})"
         )
 
@@ -71,21 +71,35 @@ def run_in_transaction(con: duckdb.DuckDBPyConnection, fn: Callable[[], T]) -> T
     """Run `fn` inside BEGIN/COMMIT; ROLLBACK on any error and re-raise the ORIGINAL error.
 
     If the ROLLBACK itself fails (e.g. broken connection), that failure is logged and the
-    original exception still propagates (it would otherwise be masked).
+    original exception still propagates (it would otherwise be masked). When the error comes
+    from the COMMIT itself, DuckDB has normally already ended the transaction, so the
+    best-effort ROLLBACK failing ("no transaction is active") is expected and logged at DEBUG.
     """
     # BEGIN first: as a fresh execute() it also closes any pending result, which DuckDB 2.x
     # requires before con.register() (ResourceInUseException otherwise).
     con.execute("BEGIN TRANSACTION")
     try:
         result = fn()
+    except BaseException:
+        _rollback(con, after_commit_error=False)
+        raise
+    try:
         con.execute("COMMIT")
     except BaseException:
-        try:
-            con.execute("ROLLBACK")
-        except Exception:  # never mask the original error
-            logger.exception("ROLLBACK failed; re-raising the original error")
+        _rollback(con, after_commit_error=True)
         raise
     return result
+
+
+def _rollback(con: duckdb.DuckDBPyConnection, *, after_commit_error: bool) -> None:
+    """Best-effort ROLLBACK that never raises (the caller re-raises the original error)."""
+    try:
+        con.execute("ROLLBACK")
+    except Exception:  # never mask the original error
+        if after_commit_error:  # failed COMMIT already ended the transaction: expected, not news
+            logger.debug("ROLLBACK after failed COMMIT did nothing", exc_info=True)
+        else:
+            logger.exception("ROLLBACK failed; re-raising the original error")
 
 
 def upsert_rows(
@@ -103,6 +117,17 @@ def upsert_rows(
     if frame.empty:
         return UpsertCounts()
     check_unique_keys(frame, key_cols)
+    return _upsert_checked(con, table, frame, key_cols, change_col)
+
+
+def _upsert_checked(
+    con: duckdb.DuckDBPyConnection,
+    table: str,
+    frame: pd.DataFrame,
+    key_cols: list[str],
+    change_col: str,
+) -> UpsertCounts:
+    """upsert_rows body for a non-empty frame whose keys were already checked unique."""
     cols = list(frame.columns)
     col_list = ", ".join(cols)
     join = " AND ".join(f"t.{c} = i.{c}" for c in key_cols)
@@ -155,4 +180,4 @@ def upsert_frame(
     if frame.empty:
         return UpsertCounts()
     check_unique_keys(frame, key_cols)  # fail before BEGIN: no partial write possible
-    return run_in_transaction(con, lambda: upsert_rows(con, table, frame, key_cols, change_col))
+    return run_in_transaction(con, lambda: _upsert_checked(con, table, frame, key_cols, change_col))

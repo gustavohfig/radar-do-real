@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta, timezone
 import duckdb
 import pytest
 
-from ingestion import bcb_sgs
+from ingestion import bcb_sgs, bronze_upsert
 from ingestion.bcb_sgs import (
     Window,
     build_frame,
@@ -344,7 +344,7 @@ def test_ingest_series_twice_is_idempotent(con, monkeypatch, tmp_path):
 
     monkeypatch.setattr(bcb_sgs, "fetch_window", fake_fetch)
     monkeypatch.setattr(bcb_sgs, "BRONZE_DIR", tmp_path / "data" / "bronze")
-    monkeypatch.setattr(bcb_sgs, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(bronze_upsert, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(bcb_sgs.time, "sleep", lambda s: None)
 
     s1 = bcb_sgs.ingest_series(con, None, 1, date(2026, 11, 20), date(2026, 11, 26))
@@ -373,7 +373,7 @@ def test_ingest_series_counts_duplicates_invariant(con, monkeypatch, tmp_path):
 
     monkeypatch.setattr(bcb_sgs, "fetch_window", fake_fetch)
     monkeypatch.setattr(bcb_sgs, "BRONZE_DIR", tmp_path / "data" / "bronze")
-    monkeypatch.setattr(bcb_sgs, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(bronze_upsert, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(bcb_sgs.time, "sleep", lambda s: None)
 
     s1 = bcb_sgs.ingest_series(con, None, 1, date(2026, 11, 20), date(2026, 11, 26))
@@ -394,7 +394,7 @@ def test_ingest_series_parse_error_writes_bronze_but_no_rows(con, monkeypatch, t
 
     monkeypatch.setattr(bcb_sgs, "fetch_window", fake_fetch)
     monkeypatch.setattr(bcb_sgs, "BRONZE_DIR", tmp_path / "data" / "bronze")
-    monkeypatch.setattr(bcb_sgs, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(bronze_upsert, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(bcb_sgs.time, "sleep", lambda s: None)
     with pytest.raises(TypeError, match="series 1 window 2026-11-20..2026-11-26: bad record #1"):
         bcb_sgs.ingest_series(con, None, 1, date(2026, 11, 20), date(2026, 11, 26))

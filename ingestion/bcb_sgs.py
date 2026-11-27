@@ -36,10 +36,8 @@ from dateutil.relativedelta import relativedelta
 
 from ingestion.bronze_upsert import run_in_transaction, stamp_frame, upsert_rows
 from ingestion.common import (
-    BR_TZ,  # noqa: F401  re-exported (bcb_sgs.BR_TZ predates common.BR_TZ)
     BRONZE_DIR,
     DEFAULT_DB_PATH,
-    PROJECT_ROOT,
     HttpResponse,
     connect_db,
     get_with_retry,
@@ -251,8 +249,7 @@ def build_frame(path: Path, rows: list[tuple[int, date, float, str]], run_ts: da
     """Rows of one bronze file -> frame ready for upsert, deduped on the natural key (last wins)."""
     frame = pd.DataFrame(rows, columns=["series_code", "date", "value", "value_raw"])
     frame = frame.drop_duplicates(KEY_COLS, keep="last")
-    # root passed explicitly: lineage follows this module's PROJECT_ROOT (patchable in tests).
-    return stamp_frame(frame, path, run_ts, root=PROJECT_ROOT)[COLUMNS]
+    return stamp_frame(frame, path, run_ts)[COLUMNS]
 
 
 def load_frame(con: duckdb.DuckDBPyConnection, frame: pd.DataFrame) -> tuple[int, int, int]:
