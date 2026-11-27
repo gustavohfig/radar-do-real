@@ -6,7 +6,7 @@ Este arquivo acompanha o andamento das fases do projeto e é atualizado a cada e
 |---|------|--------|---------|
 | 1 | Setup (estrutura, venv, repositório, agentes) | ✅ Concluída | b599d57 |
 | 2 | Histórico do PTAX (BCB SGS 1 e 10813) na camada bronze | ✅ Concluída | 315d447, 3123243, 4a7e037 (melhorias das revisões) |
-| 3 | Demais fontes na camada bronze: Selic, IPCA e CDI (BCB), expectativas Focus, FRED (DXY, juros 10 anos dos EUA, Fed Funds, VIX, Brent) e yfinance (USDBRL, Ibovespa, EWZ) | ✅ Concluída | (este commit) |
+| 3 | Demais fontes na camada bronze: Selic, IPCA e CDI (BCB), expectativas Focus, FRED (DXY, juros 10 anos dos EUA, Fed Funds, VIX, Brent) e yfinance (USDBRL, Ibovespa, EWZ) | ✅ Concluída | 1812cdf |
 | 4 | Notícias na camada bronze (Google News RSS ou GDELT) | 🔄 Em andamento | |
 | 5 | dbt: camada silver (tipos, dias úteis do Brasil, corte no Plano Real) e gold (features diárias que só usam informação disponível até o dia) | ⏳ Pendente | |
 | 6 | LLM (Gemini grátis) classifica as notícias, com uma planilha de respostas corretas para medir a acurácia | ⏳ Pendente | |
