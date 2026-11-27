@@ -1,13 +1,22 @@
 """Run every bronze ingestion in sequence (entry point for the daily GitHub Actions job).
 
 Order: BCB SGS (one series at a time, paused, because of the BCB WAF; a failing series is
-logged and the next one still runs) -> BCB Focus -> FRED -> Yahoo. A failing source is
+logged and the next one still runs) -> BCB Focus -> FRED -> Yahoo -> Google News RSS ->
+GDELT. GDELT is last because its API answers HTTP 429 to most requests: the step runs under
+a wall-clock budget (--gdelt-max-minutes, default 20, retries included) and holds the
+DuckDB file meanwhile. GDELT throttling or a spent budget is only a WARNING (exit code
+unchanged; the next day re-reads what was missed from the fetch log); real GDELT errors
+(query refused, bad payload, database) still fail the source. In the daily CI it can also
+run as a separate step (`--only news_gdelt`) or be left out by listing the other sources in
+--only. A failing source is
 logged and the next one still runs; the exit code is 1 if any source failed, so CI marks
 the run red without losing the sources that worked.
 
 Usage:
     python -m ingestion.run_all
     python -m ingestion.run_all --only fred yahoo
+    python -m ingestion.run_all --only bcb_sgs bcb_focus fred yahoo news_google_rss   # all but GDELT
+    python -m ingestion.run_all --only news_gdelt --gdelt-max-minutes 10
 """
 
 from __future__ import annotations
@@ -20,7 +29,7 @@ from typing import Callable
 
 import duckdb
 
-from ingestion import bcb_focus, bcb_sgs, fred, yahoo
+from ingestion import bcb_focus, bcb_sgs, fred, news_gdelt, news_google_rss, yahoo
 from ingestion.common import DEFAULT_DB_PATH, connect_db, make_session, setup_logging, today_br
 
 logger = logging.getLogger("ingestion.run_all")
@@ -72,11 +81,45 @@ def run_sgs(con: duckdb.DuckDBPyConnection) -> None:
         raise SgsSeriesFailed(f"SGS series failed: {failed} (of {list(SGS_SERIES)})")
 
 
+GDELT_MAX_MINUTES = news_gdelt.DEFAULT_MAX_MINUTES  # set by main() from --gdelt-max-minutes
+
+
+def run_gdelt(con: duckdb.DuckDBPyConnection) -> None:
+    """GDELT daily tone/volume timelines, then incremental article lists, under ONE budget.
+
+    Both steps always run (the second one stops at once if the budget is already spent).
+    Failures are isolated per query inside news_gdelt (what worked is committed). Throttling
+    (QueryFailures.throttled) and a spent budget are logged as warnings only; real errors
+    of either step (including e.g. a DuckDB error) are re-raised so main() marks the source
+    as failed.
+    """
+    errors: list[str] = []
+    with news_gdelt.time_budget(GDELT_MAX_MINUTES if GDELT_MAX_MINUTES and GDELT_MAX_MINUTES > 0 else None):
+        for name, step in (("timelines", lambda: news_gdelt.run_timelines(con)),
+                           ("articles", lambda: news_gdelt.run(con))):
+            try:
+                step()
+            except news_gdelt.QueryFailures as exc:
+                if exc.throttled:
+                    logger.warning("GDELT %s throttled (not an error, re-read next run): %s",
+                                   name, sorted(exc.throttled))
+                if exc.real:
+                    logger.error("GDELT %s failed: %s", name, exc.real)
+                    errors.append(str(news_gdelt.QueryFailures(exc.real)))
+            except Exception as exc:  # e.g. DuckDB error outside the per-query loops
+                logger.exception("GDELT %s FAILED", name)
+                errors.append(f"{name}: {type(exc).__name__}: {exc}")
+    if errors:
+        raise RuntimeError("; ".join(errors))
+
+
 SOURCES: dict[str, Callable[[duckdb.DuckDBPyConnection], object]] = {
     "bcb_sgs": run_sgs,
     "bcb_focus": lambda con: bcb_focus.run(con, sorted(bcb_focus.DATASETS)),
     "fred": lambda con: fred.run(con, list(fred.SERIES_CATALOG)),
     "yahoo": lambda con: yahoo.run(con),
+    "news_google_rss": lambda con: news_google_rss.run(con),
+    "news_gdelt": run_gdelt,  # keep last (throttled API, see module docstring)
 }
 
 
@@ -85,9 +128,13 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Run all bronze ingestions in sequence.")
     p.add_argument("--only", nargs="+", choices=list(SOURCES), default=list(SOURCES))
     p.add_argument("--db", type=Path, default=DEFAULT_DB_PATH)
+    p.add_argument("--gdelt-max-minutes", type=float, default=news_gdelt.DEFAULT_MAX_MINUTES,
+                   help="wall-clock budget of the news_gdelt source, retries included (0 = unlimited)")
     p.add_argument("--log-level", default="INFO")
     args = p.parse_args(argv)
     setup_logging(args.log_level)
+    global GDELT_MAX_MINUTES
+    GDELT_MAX_MINUTES = args.gdelt_max_minutes
     failed: list[str] = []
     with connect_db(args.db) as con:
         for name in args.only:

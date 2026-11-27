@@ -238,3 +238,89 @@ Achados do bronze que o silver (Fase 5) precisa tratar:
 ### Nota sobre o DuckDB 2.x
 
 O `con.register()` falha com `ResourceInUseException` ("connection has an unfinished result") quando o resultado do `execute()` anterior não foi lido até o fim, como depois de um `fetchone()` num `SELECT max(...)`. Por isso os módulos usam `fetchall()`, e o `bronze_upsert` executa o `BEGIN` antes do `register` (o `bcb_sgs.load_frame` agora usa o mesmo `bronze_upsert.run_in_transaction`; `bcb_sgs.upsert` é um wrapper fino sobre `bronze_upsert.upsert_rows`).
+
+---
+
+## Fase 4: notícias (nov/2026)
+
+| Módulo | Fonte | Tabela(s) |
+|---|---|---|
+| `news_common.py` | modelo comum (chave, normalização de URL, carga em uma transação por arquivo, conexão curta com retry de lock) | — |
+| `news_google_rss.py` | Google News RSS (sem chave), 9 queries temáticas PT/EN, uma requisição por query e dia | `bronze.news`, `bronze.news_query_hit`, `bronze.news_fetch_log` |
+| `news_gdelt.py` | GDELT DOC 2.0 (sem chave): lista de artigos e timelines diárias de tom e volume | as mesmas + `bronze.news_gdelt_timeline` |
+
+```bash
+.venv/Scripts/python.exe -m ingestion.news_google_rss                      # incremental (último dia buscado - 1, dia do Pacífico)
+.venv/Scripts/python.exe -m ingestion.news_google_rss --start 2026-09-28   # backfill por dia
+.venv/Scripts/python.exe -m ingestion.news_gdelt                           # timelines + artigos incrementais (prazo padrão: 20 min)
+.venv/Scripts/python.exe -m ingestion.news_gdelt --backfill-since 2024-01-01 --max-minutes 20   # retomável
+.venv/Scripts/python.exe -m ingestion.run_all --only news_google_rss news_gdelt --gdelt-max-minutes 15
+```
+
+Na linha de comando, cada requisição usa uma conexão curta com o DuckDB. Se outro processo estiver com o arquivo aberto, ela espera 15 s e tenta de novo, até 20 vezes (no Windows a mensagem é "File is already open in ..."). No `run_all` as fontes reaproveitam a conexão única. O `news_gdelt` é a última fonte da ordem padrão e roda com **prazo total** (`--gdelt-max-minutes`, padrão 20 min, com retries e esperas incluídos), porque o `run_all` segura o arquivo aberto durante esse tempo. No CI diário ele também pode rodar num passo separado (`--only news_gdelt`), ou ficar de fora listando as outras fontes no `--only`.
+
+Falhas por query são isoladas nas duas fontes: a query que falha para, as outras seguem, e no fim sai `QueryFailures`. No GDELT há dois tipos:
+
+| situação | efeito | código de saída |
+|---|---|---|
+| prazo esgotado | para de pedir, devolve o que já gravou | **0** (aviso no log) |
+| throttling esgotado (429/5xx/timeout em todas as tentativas) | a query para; fica em `QueryFailures.throttled` | **0** (aviso; o próximo dia relê a partir do `news_fetch_log`) |
+| erro real (query recusada, payload inválido, erro do DuckDB) | a query para; fica em `QueryFailures.real` | **1** |
+
+No Google qualquer falha de query é erro real (exit 1); o Google não mostrou throttling.
+
+### Google News RSS
+
+- `https://news.google.com/rss/search?q=..&hl=pt-BR&gl=BR&ceid=BR:pt-419` (EN: `hl=en-US&gl=US&ceid=US:en`). RSS 2.0 lido com a biblioteca padrão (`xml.etree.ElementTree`).
+- **Teto de 100 itens por requisição, sem paginação.** Por isso cada requisição cobre um dia (`after:D before:D+1`) com uma query estreita. `news_fetch_log.truncated` marca as janelas que bateram o teto (176 de 1.037 no backfill de 60 dias).
+- **`after`/`before` são dias no fuso do Pacífico**: 08:00 a 08:00 UTC no inverno dos EUA (PST), 07:00 a 07:00 UTC no verão (PDT), as duas pontas inclusas. Em horário de Brasília, o dia D vai das 05:00 de D às 05:00 de D+1 no inverno dos EUA, e das 04:00 às 04:00 no verão. Dias vizinhos se sobrepõem, e o dedupe resolve.
+- **Histórico ralo**: "dólar" teve cerca de 60 itens por dia em jun/2026, 6 em jun/2025 e 5 em jan/2024. O Google é a fonte recente; o histórico vem do GDELT.
+- **A busca não é determinística**: reler o mesmo query/dia traz um conjunto parecido, mas diferente (Jaccard médio de 0,54 nas janelas truncadas e 0,70 nas outras). Reler aumenta a cobertura sem duplicar nada.
+- O link é um redirecionador opaco (`news.google.com/rss/articles/<id>?oc=5`), o mesmo entre queries e edições. A URL do jornal não vem no feed e não a resolvemos. `<source url>` dá o nome e o site do veículo.
+- O título termina em " - Veículo", e esse sufixo é removido (o original fica no `record_raw`). O `<description>` só repete título e veículo (é um `<a>` sem snippet), então `description` fica NULL. Item com URL inutilizável é descartado com aviso; item sem link, título ou `pubDate` derruba a janela. **O texto para o LLM é o título.** Não fazemos scraping.
+- **`pubDate` instável**: o mesmo artigo veio com +9 h exatas em outra janela, no mesmo minuto. Por isso o `pubDate` fica fora do `record_raw`: uma mudança **só** do `pubDate` não atualiza a linha. Mas quando outro campo muda (título ou veículo alternando, ver abaixo), o upsert troca a linha inteira, e `published_at_utc`/`published_raw` passam a ser o `pubDate` daquela resposta. Ou seja, `published_at_utc` é "um `pubDate` que o Google deu", não necessariamente o primeiro. Os arquivos bronze guardam todas as versões.
+- `pubDate` exatamente à meia-noite do Pacífico (08:00:00 UTC no inverno, 07:00:00 no verão) só tem a data: `published_precision = 'date'`, que é o caso de 72% das notícias.
+- O Google às vezes alterna entre duas versões do título ou do veículo de um mesmo artigo (ex.: "Itatiaia" e "Rádio Itatiaia"). A linha é atualizada e vale a última versão vista. Reprocessar os 621 arquivos em ordem cronológica dá sempre o mesmo estado final, com 0 inserts.
+- Sem bloqueio observado (15 requisições em 11 s); o módulo pausa 1 s entre requisições. O feed é para "uso pessoal, não comercial": este é um projeto de portfólio que só guarda links e títulos.
+- Queries aposentadas (`RETIRED_QUERIES`, trocadas pelas versões `_v2`):
+
+  | query | problema |
+  |---|---|
+  | `en_fed` | 34% de pessoas chamadas Powell (atletas etc.) |
+  | `pt_risco_brasil` | "CDS" é o partido CDS-PP: 70% de política portuguesa |
+  | `pt_fiscal` | cerca de 6% de orçamento de Portugal (OE2027) |
+  | `pt_fed_eua` | "payroll" solto |
+
+### GDELT DOC 2.0
+
+- `https://api.gdeltproject.org/api/v2/doc/doc?query=..&mode=artlist&format=json&maxrecords=250&sort=datedesc&startdatetime=..&enddatetime=..` (UTC). O índice começa em 01/01/2017; sem datas, a busca cobre só os últimos 3 meses.
+- **Rate limit**: a regra oficial é 1 requisição a cada 5 s, mas 70 a 80% das requisições recebem **HTTP 429** (texto "Please limit requests..."), mesmo com 30 s de intervalo ou depois de 90 s parado. As respostas levam de 10 a 35 s. Na prática, sai 1 requisição bem-sucedida a cada 1 a 4 minutos.
+- **Retry em um nível só e prazo global**: o `_get` chama o `common.get_with_retry` para uma única tentativa e é o único laço de retry: até 8 chamadas HTTP por requisição (429, 5xx, erro de rede e o texto "please limit", também com HTTP 200), com 15 a 60 s entre elas e pelo menos 6 s entre inícios de requisição. Um `Deadline` vale para a chamada inteira: timelines, incremental, backfill e cada espera de retry (o timeout da requisição também é limitado por ele). Ele vem de `--max-minutes` no CLI (padrão 20) e de `--gdelt-max-minutes` no `run_all`. Se a próxima espera passar do prazo, o módulo para na hora (`DeadlineReached`) em vez de esperar.
+- **O backfill de artigos é retomável**: anda para trás a partir da janela mais antiga do log, em janelas semanais, até `--backfill-since` ou o fim do prazo, e leva várias execuções. **Janela truncada (teto de 250) não perde dado**: o `news_fetch_log` grava como início da janela o `seendate` mais antigo devolvido (a parte realmente coberta), o cursor do backfill anda só até ali e a janela daquela query cai pela metade (mínimo de 6 h). Em 27/11/2026 só havia artigos de 20 a 25/11.
+- A resposta é gravada no bronze **antes** do parse, então uma resposta inesperada (texto de erro, JSON quebrado, captcha no Google) fica guardada para diagnóstico, com `record_count = null` e `parse_error` no metadata. Item com URL inutilizável (porta malformada, sem host) é descartado com aviso no log, sem derrubar a janela.
+- Uma query que falha não derruba as outras: as que funcionaram são gravadas e o módulo levanta `QueryFailures` no fim (exit 1).
+- Sem resultado, a API devolve `{}`. Uma query inválida volta como texto puro (`GdeltQueryError`, sem retry). O corpo é lido com `json.loads(strict=False)` e guardado como texto no bronze.
+- A artlist traz url, url_mobile, title, seendate, domain, language, sourcecountry e socialimage. **Não tem snippet nem tom.** `seendate` é a hora do rastreio (UTC, grade de 15 min), não a da publicação.
+- **Acentos quebram a busca** ("dólar" trouxe páginas em inglês sobre tacos; `(dólar OR câmbio)` devolveu `{}`), e "dolar" sem acento pega páginas de forex em espanhol. As queries usam termos sem acento e específicos do Brasil (copom, selic, ibovespa, "banco central", haddad...) com `sourcecountry:brazil` ou `sourcelang:english`. A busca é no texto inteiro, então aparecem notícias fora do tema, e a relevância fica com o LLM.
+- Cobertura brasileira em queda: `gd_br_mercado` tinha 119 artigos por dia em 2017 e 30 em 2026.
+- **Timelines** (`timelinetone` = tom médio; `timelinevolraw` = número de artigos + `norm` = total indexado no dia): 1 ponto por dia UTC, e **uma requisição cobre de 2017 até hoje** (3.570 pontos). Os últimos 7 dias são relidos porque o dia corrente é parcial. **Em dia sem artigos o tom vem 0** (ex.: 228 dias em `gd_en_brazil`): use junto com `volraw` e trate como ausente quando a contagem for 0. O tom é o do dicionário do GDELT, não é sobre o real.
+- **48 dias sem ponto nenhum**, os mesmos em todas as séries (entre 01/12/2017 e 17/11/2026; ex.: 01–02/12/2017, 20/10/2020, 23/03/2023, 15–16/06/2025). É lacuna do próprio GDELT (3.570 pontos em 3.618 dias): o silver trata como ausente, não como zero.
+- **Atribuição**: os dados são do GDELT Project, de uso livre com citação. Qualquer página, painel ou README que mostre estes dados deve citar: "Dados de notícias: The GDELT Project (https://www.gdeltproject.org/)".
+
+### Contratos
+
+- `bronze.news`: PK `news_id` = sha256(`source|url_normalized`)[:32]. A normalização usa https, tira `www.`, o fragmento, os parâmetros de rastreio (utm_*, oc, fbclid...) e a barra final, e ordena os parâmetros. Colunas: `source`, `url`, `url_normalized`, `title`, `description`, `publisher`, `publisher_url`, `domain`, `language` (Google: hl do feed, `pt-BR`/`en-US`; GDELT: nome do idioma, `Portuguese`/`English`), `source_country`, `published_at_utc` (UTC sem fuso), `published_raw`, `published_precision` (`datetime`/`date`), `loaded_by_query_id`, `record_raw`, `source_file`, `loaded_at`. A mesma notícia em várias queries vira uma linha só; nas duas fontes, duas linhas (dedupe no silver).
+- `bronze.news_query_hit`: PK `(news_id, query_id)`, mais `source`, `hit_raw` (constante, nunca atualiza), `source_file` e `loaded_at` (primeira vez que a query viu a notícia).
+- `bronze.news_fetch_log`: PK `(source, query_id, window_start_utc, window_end_utc, fetched_at_utc)`, mais `query_text`, `http_status`, `item_count`, `truncated` e `source_file`. Uma linha por requisição.
+- `bronze.news_gdelt_timeline`: PK `(query_id, mode, series, date)`, mais `value`, `norm` (só no volume), `record_raw`, `source_file` e `loaded_at`.
+
+Arquivos bronze: `data/bronze/news_google_rss/query=<id>/<ts>_<dia>.json`, `data/bronze/news_gdelt/query=<id>/<ts>_<ini>_<fim>.json` e `data/bronze/news_gdelt_timeline/query=<id>/mode=<m>/<ts>_<ini>_<fim>.json`, com `{"metadata", "response": {"format", "body"}}` e o corpo original como texto.
+
+### Regras para o silver/gold (notícias)
+
+- Descartar notícias cuja única query está em `RETIRED_QUERIES`.
+- Sem olhar o futuro: uma notícia com precisão `date` do dia D (dia do Pacífico, que termina às 05:00 BRT de D+1 no inverno dos EUA e às 04:00 BRT no verão) só entra como feature de D+1. Nas coletadas ao vivo, a disponibilidade segura é `news_query_hit.loaded_at`.
+- Juntar as fontes por título normalizado + dia. Padronizar `language`.
+- Usar `news_fetch_log` para distinguir dia sem notícia de dia não buscado. Dia com `truncated` está incompleto.
+- Tom do GDELT com `volraw = 0` é ausente, não neutro. Os 48 dias sem ponto nas timelines também são ausentes.
+- `news_fetch_log.window_start_utc` do GDELT é o início **coberto**: numa janela truncada é o `seendate` mais antigo devolvido, não o início pedido (que fica no metadata do arquivo bronze).

@@ -54,7 +54,86 @@ def test_run_sgs_all_catalog_series_with_pause(monkeypatch):
 
 
 def test_sources_catalog():
-    assert list(run_all.SOURCES) == ["bcb_sgs", "bcb_focus", "fred", "yahoo"]
+    assert list(run_all.SOURCES) == ["bcb_sgs", "bcb_focus", "fred", "yahoo", "news_google_rss", "news_gdelt"]
+
+
+# ---- GDELT step isolation (timelines vs articles) ---------------------------------
+
+def _gdelt_steps(monkeypatch, timelines, articles):
+    from ingestion import news_gdelt
+    calls: list[str] = []
+
+    def tl(con):
+        calls.append("timelines")
+        timelines()
+
+    def art(con):
+        calls.append("articles")
+        articles()
+
+    monkeypatch.setattr(news_gdelt, "run_timelines", tl)
+    monkeypatch.setattr(news_gdelt, "run", art)
+    return calls, news_gdelt
+
+
+def test_run_gdelt_timeline_failure_still_runs_articles(monkeypatch):
+    from ingestion import news_gdelt
+
+    def boom():
+        raise news_gdelt.QueryFailures({"gd_en_fed/timelinevolraw": "RuntimeError: 429"})
+
+    calls, _ = _gdelt_steps(monkeypatch, boom, lambda: None)
+    with pytest.raises(RuntimeError, match="timelinevolraw"):
+        run_all.run_gdelt(None)
+    assert calls == ["timelines", "articles"]
+
+
+def test_run_gdelt_article_failure_after_ok_timelines(monkeypatch):
+    from ingestion import news_gdelt
+
+    def boom():
+        raise news_gdelt.QueryFailures({"gd_br_mercado": "RuntimeError: 429"})
+
+    calls, _ = _gdelt_steps(monkeypatch, lambda: None, boom)
+    with pytest.raises(RuntimeError, match="gd_br_mercado"):
+        run_all.run_gdelt(None)
+    assert calls == ["timelines", "articles"]
+
+
+def test_run_gdelt_both_fail_one_error(monkeypatch):
+    from ingestion import news_gdelt
+
+    def boom_tl():
+        raise news_gdelt.QueryFailures({"a/timelinetone": "x"})
+
+    def boom_art():
+        raise news_gdelt.QueryFailures({"b": "y"})
+
+    calls, _ = _gdelt_steps(monkeypatch, boom_tl, boom_art)
+    with pytest.raises(RuntimeError) as exc:
+        run_all.run_gdelt(None)
+    assert "a/timelinetone" in str(exc.value) and "'b'" in str(exc.value)
+    assert calls == ["timelines", "articles"]
+
+
+def test_run_gdelt_ok(monkeypatch):
+    calls, _ = _gdelt_steps(monkeypatch, lambda: None, lambda: None)
+    assert run_all.run_gdelt(None) is None
+    assert calls == ["timelines", "articles"]
+
+
+def test_main_gdelt_failure_exit_1_but_google_ran(monkeypatch, tmp_path, capsys):
+    calls: list[str] = []
+
+    def gdelt(con):
+        calls.append("news_gdelt")
+        raise RuntimeError("1 GDELT query(ies) failed")
+
+    monkeypatch.setattr(run_all, "SOURCES", {"news_google_rss": lambda con: calls.append("news_google_rss"),
+                                             "news_gdelt": gdelt})
+    assert run_all.main(["--db", str(tmp_path / "t.duckdb")]) == 1
+    assert calls == ["news_google_rss", "news_gdelt"]
+    assert "failed=['news_gdelt']" in capsys.readouterr().out
 
 
 # ---- per-series isolation inside SGS ----------------------------------------------
