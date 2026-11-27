@@ -192,3 +192,106 @@ def test_write_immutable_json_creates_and_refuses_overwrite(tmp_path: Path):
         write_immutable_json(path, {"x": 2})
     assert json.loads(path.read_text(encoding="utf-8")) == {"x": "ç"}
     assert not list(tmp_path.rglob("*.tmp"))
+
+
+# ---- HTTP 204 ---------------------------------------------------------------
+
+@pytest.mark.parametrize("expect_json", [True, False])
+@pytest.mark.parametrize("body,ctype", [("", ""), ("", "text/html"), ('{"ignored": 1}', "application/json")])
+def test_204_in_ok_status_returns_at_once(no_sleep, expect_json, body, ctype):
+    s = FakeSession([resp(204, body, ctype)])
+    r = get_with_retry(s, "https://x/y", {}, policy=FAST, ok_status=frozenset({200, 204}), expect_json=expect_json)
+    assert r.status == 204 and r.json() is None and r.text == body
+    assert s.calls == 1 and no_sleep == []
+
+
+def test_204_not_in_ok_status_is_http_error(no_sleep):
+    s = FakeSession([resp(204, "")])
+    with pytest.raises(HttpError) as ei:
+        get_with_retry(s, "https://x/y", {}, policy=FAST)
+    assert ei.value.status == 204 and s.calls == 1 and no_sleep == []
+
+
+# ---- HttpResponse: parse once, cache, dataclass contract --------------------
+
+@pytest.fixture
+def count_loads(monkeypatch):
+    """Replace common.json with a wrapper that counts json.loads calls."""
+    calls: list[str] = []
+
+    def loads(text, *a, **kw):
+        calls.append(text)
+        return json.loads(text, *a, **kw)
+
+    monkeypatch.setattr(common, "json", SimpleNamespace(loads=loads, dump=json.dump))
+    return calls
+
+
+def test_get_with_retry_parses_json_once(no_sleep, count_loads):
+    s = FakeSession([resp(200, '[{"a": 1}]')])
+    r = get_with_retry(s, "https://x/y", {}, policy=FAST)
+    assert r.json() == [{"a": 1}] and r.json() is r.json()
+    assert len(count_loads) == 1
+
+
+def test_get_with_retry_parses_once_per_attempt(no_sleep, count_loads):
+    s = FakeSession([resp(200, "{trunc"), resp(200, "[1]")])
+    r = get_with_retry(s, "https://x/y", {}, policy=FAST)
+    r.json()
+    assert len(count_loads) == 2  # one failed parse + one good parse, none in .json()
+
+
+def test_404_json_parsed_once(no_sleep, count_loads):
+    s = FakeSession([resp(404, '{"erro": "not found"}')])
+    r = get_with_retry(s, "https://x/y", {}, policy=FAST, ok_status=frozenset({200, 404}))
+    assert r.json() == {"erro": "not found"} and len(count_loads) == 1
+
+
+def test_expect_json_false_parses_lazily(no_sleep, count_loads):
+    s = FakeSession([resp(200, "[2]", "text/plain")])
+    r = get_with_retry(s, "https://x/y", {}, policy=FAST, expect_json=False)
+    assert count_loads == []
+    assert r.json() == [2] and r.json() == [2] and len(count_loads) == 1
+
+
+def test_http_response_json_is_cached(count_loads):
+    r = common.HttpResponse(200, "u", "application/json", '{"k": [1, 2]}')
+    first = r.json()
+    assert first == {"k": [1, 2]} and r.json() is first and len(count_loads) == 1
+
+
+def test_http_response_json_null_body_is_cached(count_loads):
+    r = common.HttpResponse(200, "u", "application/json", "null")
+    assert r.json() is None and r.json() is None and len(count_loads) == 1
+
+
+def test_http_response_204_json_is_none_without_parsing(count_loads):
+    r = common.HttpResponse(204, "u", "", "")
+    assert r.json() is None and count_loads == []
+
+
+def test_http_response_invalid_json_raises_and_is_not_cached():
+    r = common.HttpResponse(200, "u", "text/html", "<html>")
+    for _ in range(2):
+        with pytest.raises(ValueError):
+            r.json()
+
+
+def test_http_response_positional_4_args_equality_repr_hash():
+    a = common.HttpResponse(200, "https://x/y", "application/json", "[1]")
+    b = common.HttpResponse(200, "https://x/y", "application/json", "[1]", [1])
+    assert (a.status, a.url, a.content_type, a.text) == (200, "https://x/y", "application/json", "[1]")
+    assert a == b and hash(a) == hash(b)
+    a.json()
+    assert a == b and hash(a) == hash(b)  # cache does not change identity
+    expected = "HttpResponse(status=200, url='https://x/y', content_type='application/json', text='[1]')"
+    assert repr(a) == repr(b) == expected
+    assert a != common.HttpResponse(200, "https://x/y", "application/json", "[2]")
+
+
+def test_http_response_stays_frozen():
+    r = common.HttpResponse(200, "u", "application/json", "[]")
+    with pytest.raises(AttributeError):  # dataclasses.FrozenInstanceError
+        r.text = "x"
+    with pytest.raises(AttributeError):
+        r.parsed = 1

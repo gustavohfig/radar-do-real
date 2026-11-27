@@ -126,7 +126,8 @@ def fetch_window(session: requests.Session, code: int, window: Window) -> tuple[
     """Fetch one window; a 404 'not found' means no observations and yields [].
 
     get_with_retry guarantees a parseable JSON body here (bad 200 bodies are retried,
-    non-JSON 404 pages raise HttpError), so resp.json() cannot fail.
+    non-JSON 404 pages raise HttpError), so resp.json() cannot fail; it returns the body
+    get_with_retry already decoded (cached), so the payload is parsed once per window.
     """
     resp = get_with_retry(
         session, BASE_URL.format(code=code), build_params(window), ok_status=frozenset({200, 404})
@@ -142,7 +143,11 @@ def fetch_window(session: requests.Session, code: int, window: Window) -> tuple[
 
 
 def parse_record(code: int, rec: dict[str, Any]) -> tuple[int, date, float, str]:
-    """Validate and type one raw SGS record; raises KeyError/ValueError on bad input."""
+    """Validate and type one raw SGS record.
+
+    Raises KeyError (missing field), ValueError (bad date/number, non-finite value) or
+    TypeError (null value, non-string date, record that is not a dict).
+    """
     raw_date, raw_value = rec["data"], rec["valor"]
     obs_date = datetime.strptime(raw_date, API_DATE_FMT).date()
     value = float(raw_value)
@@ -165,8 +170,9 @@ def parse_records(
             rows.append(parse_record(code, rec))
         except (KeyError, ValueError, TypeError) as exc:
             where = f"{window.start}..{window.end}" if window else "?"
+            # Both parts are bounded: strptime/float errors echo the full raw value.
             msg = (f"series {code} window {where}: bad record #{idx} {str(rec)[:200]} "
-                   f"({type(exc).__name__}: {exc})")
+                   f"({type(exc).__name__}: {str(exc)[:200]})")
             base = next(t for t in (KeyError, TypeError, ValueError) if isinstance(exc, t))
             raise base(msg) from exc
     return rows

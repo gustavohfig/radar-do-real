@@ -7,7 +7,7 @@ import logging
 import os
 import random
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -54,17 +54,29 @@ class HttpError(RuntimeError):
         self.status = status
 
 
+# Sentinel for "body not parsed yet" (None is a valid parsed JSON value).
+_UNPARSED: Any = object()
+
+
 @dataclass(frozen=True)
 class HttpResponse:
-    """Minimal response snapshot kept for bronze persistence."""
+    """Minimal response snapshot kept for bronze persistence.
+
+    `parsed` optionally carries the already-decoded JSON body (get_with_retry fills it, so
+    the body is parsed once per request); it is excluded from equality and repr.
+    """
 
     status: int
     url: str
     content_type: str
     text: str
+    parsed: Any = field(default=_UNPARSED, compare=False, repr=False)
 
     def json(self) -> Any:
-        return json.loads(self.text)
+        """Decoded JSON body, parsed at most once (cached). None for an HTTP 204."""
+        if self.parsed is _UNPARSED:
+            object.__setattr__(self, "parsed", None if self.status == 204 else json.loads(self.text))
+        return self.parsed
 
 
 @dataclass(frozen=True)
@@ -108,6 +120,8 @@ def get_with_retry(
     corrupted JSON) is treated as transient and retried. A non-2xx status in `ok_status` (e.g.
     404) with a non-JSON body is not the API talking (it is a CDN/routing error page): it is
     deterministic, so it raises HttpError at once instead of burning the whole retry budget.
+    An HTTP 204 in `ok_status` has no body by definition: it is returned at once (no JSON
+    check, no retry) and its `.json()` is None.
     """
     last_error = "unknown error"
     for attempt in range(1, policy.attempts + 1):
@@ -116,9 +130,13 @@ def get_with_retry(
             full_url = redact_url(resp.url)
             ctype = resp.headers.get("Content-Type", "")
             if resp.status_code in ok_status:
-                problem = _json_body_problem(ctype, resp.text) if expect_json else None
-                if problem is None:
+                if resp.status_code == 204:
+                    return HttpResponse(204, full_url, ctype, resp.text, None)
+                if not expect_json:
                     return HttpResponse(resp.status_code, full_url, ctype, resp.text)
+                body, problem = _parse_json_body(ctype, resp.text)
+                if problem is None:
+                    return HttpResponse(resp.status_code, full_url, ctype, resp.text, body)
                 if not 200 <= resp.status_code < 300:
                     raise HttpError(resp.status_code, resp.url, f"{problem}: {resp.text}")
                 last_error = problem
@@ -139,15 +157,19 @@ def get_with_retry(
     raise RuntimeError(f"GET {redact_url(url)} failed after {policy.attempts} attempts: {last_error}")
 
 
+def _parse_json_body(content_type: str, text: str) -> tuple[Any, str | None]:
+    """(decoded body, None) if the body is usable JSON, else (None, why it is not)."""
+    if "json" not in content_type.lower():
+        return None, f"unexpected content-type {content_type!r} (likely WAF/rate-limit page)"
+    try:
+        return json.loads(text), None
+    except ValueError as exc:  # JSONDecodeError subclasses ValueError
+        return None, f"invalid JSON body ({type(exc).__name__} at char {getattr(exc, 'pos', '?')}; likely truncated)"
+
+
 def _json_body_problem(content_type: str, text: str) -> str | None:
     """Why a response body is not usable JSON, or None if it is."""
-    if "json" not in content_type.lower():
-        return f"unexpected content-type {content_type!r} (likely WAF/rate-limit page)"
-    try:
-        json.loads(text)
-    except ValueError as exc:  # JSONDecodeError subclasses ValueError
-        return f"invalid JSON body ({type(exc).__name__} at char {getattr(exc, 'pos', '?')}; likely truncated)"
-    return None
+    return _parse_json_body(content_type, text)[1]
 
 
 def write_immutable_json(path: Path, payload: dict[str, Any]) -> None:

@@ -145,11 +145,10 @@ def test_parse_error_record_is_truncated():
     assert len(record_part) == 200 and record_part == str(rec)[:200]
 
 
-@pytest.mark.xfail(reason="inner exception text (strptime) echoes the full raw value, so the whole "
-                          "message is unbounded (reported as sugestão)", strict=True)
-def test_parse_error_message_is_bounded():
+@pytest.mark.parametrize("rec", [{"data": "x" * 1000, "valor": "5.7"}, {"data": "21/11/2026", "valor": "y" * 1000}])
+def test_parse_error_message_is_bounded(rec):
     with pytest.raises(ValueError) as ei:
-        parse_records(1, [{"data": "x" * 1000, "valor": "5.7"}], W)
+        parse_records(1, [rec], W)
     assert len(str(ei.value)) < 600
 
 
@@ -401,3 +400,26 @@ def test_ingest_series_parse_error_writes_bronze_but_no_rows(con, monkeypatch, t
         bcb_sgs.ingest_series(con, None, 1, date(2026, 11, 20), date(2026, 11, 26))
     assert count(con) == 0
     assert len(list((tmp_path / "data" / "bronze").rglob("*.json"))) == 1  # orphan bronze file, as documented
+
+
+# ---- parse once: fetch_window -> persist_bronze ------------------------------
+
+def test_window_payload_parsed_once_and_bronze_matches_body(monkeypatch, tmp_path):
+    body = '[{"data": "21/11/2026", "valor": "5.7000"}, {"data": "22/11/2026", "valor": "5.7100"}]'
+    calls: list[str] = []
+
+    def loads(text, *a, **kw):
+        calls.append(text)
+        return json.loads(text, *a, **kw)
+
+    monkeypatch.setattr(common, "json", SimpleNamespace(loads=loads, dump=json.dump))
+    monkeypatch.setattr(bcb_sgs, "BRONZE_DIR", tmp_path / "data" / "bronze")
+    monkeypatch.setattr(common.time, "sleep", lambda s: None)
+    session = SimpleNamespace(get=lambda url, params=None, timeout=None: SimpleNamespace(
+        status_code=200, text=body, headers={"Content-Type": "application/json"}, url=url))
+    resp, records = bcb_sgs.fetch_window(session, 1, W)
+    path = bcb_sgs.persist_bronze(1, W, RUN_TS, resp, records)
+    assert len(calls) == 1  # parsed in get_with_retry only; .json() twice reuses the cache
+    assert records is resp.json()  # shared object: callers must not mutate it
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["response"] == json.loads(body) and saved["metadata"]["record_count"] == 2

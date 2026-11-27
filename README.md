@@ -13,7 +13,7 @@ Pipeline de engenharia de dados que coleta o histórico do dólar (PTAX/BCB), da
 Requer Python 3.12.
 
 ```bash
-python -m venv .venv
+py -3.12 -m venv .venv                                            # Windows (no Linux/macOS: python3.12 -m venv .venv)
 .venv/Scripts/python.exe -m pip install -r requirements-dev.txt   # Windows (no Linux/macOS: .venv/bin/python)
 ```
 
@@ -25,3 +25,5 @@ Testes:
 .venv/Scripts/python.exe -m pytest tests -m "not network"   # testes de unidade, sem rede
 .venv/Scripts/python.exe -m pytest tests -m network         # integração: chama a API real do BCB
 ```
+
+No Linux/macOS, troque `.venv/Scripts/python.exe` por `.venv/bin/python`.
