@@ -9,7 +9,7 @@ Este arquivo acompanha o andamento das fases do projeto e é atualizado a cada e
 | 3 | Demais fontes na camada bronze: Selic, IPCA e CDI (BCB), expectativas Focus, FRED (DXY, juros 10 anos dos EUA, Fed Funds, VIX, Brent) e yfinance (USDBRL, Ibovespa, EWZ) | ✅ Concluída | 1812cdf |
 | 4 | Notícias na camada bronze (Google News RSS ou GDELT) | 🔄 Em andamento | |
 | 5 | dbt: camada silver (tipos, dias úteis do Brasil, corte no Plano Real) e gold (features diárias que só usam informação disponível até o dia) | 🔄 Em andamento | |
-| 6 | LLM (Gemini grátis) classifica as notícias, com uma planilha de respostas corretas para medir a acurácia | ✅ Concluída (6.1 pendente) | (este commit) |
+| 6 | LLM (Gemini grátis) classifica as notícias, com uma planilha de respostas corretas para medir a acurácia | ✅ Concluída (6.1 pendente) | 79ba621 |
 | 7 | ML: baseline ingênuo contra LightGBM, testado em janelas sucessivas no tempo | 🔄 Em andamento | |
 | 8 | Previsão diária para 1 e 5 dias úteis, com a explicação do LLM baseada nos dados reais | ⏳ Pendente | |
 | 9 | GitHub Actions rodando tudo todo dia | ⏳ Pendente | |
