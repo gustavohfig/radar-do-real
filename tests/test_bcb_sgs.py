@@ -423,3 +423,17 @@ def test_window_payload_parsed_once_and_bronze_matches_body(monkeypatch, tmp_pat
     assert records is resp.json()  # shared object: callers must not mutate it
     saved = json.loads(path.read_text(encoding="utf-8"))
     assert saved["response"] == json.loads(body) and saved["metadata"]["record_count"] == 2
+
+
+# ---- DuckDB 2.x regression (Fase 3): register() after a pending result ----------
+
+def test_last_loaded_date_then_upsert_without_begin_works():
+    """last_loaded_date must fully consume its result, or upsert's register() raises
+    ResourceInUseException in DuckDB 2.x (no BEGIN in between here on purpose)."""
+    con = duckdb.connect()
+    bcb_sgs.ensure_table(con)
+    assert bcb_sgs.last_loaded_date(con, 1) is None
+    frame = build_frame(FAKE_PATH, [(1, date(2026, 11, 26), 5.7446, "5.7446")], RUN_TS)
+    assert upsert(con, frame) == (1, 0, 0)
+    assert bcb_sgs.last_loaded_date(con, 1) == date(2026, 11, 26)
+    assert upsert(con, frame) == (0, 0, 1)

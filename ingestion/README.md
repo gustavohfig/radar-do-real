@@ -75,3 +75,146 @@ Por série: `fetched` = registros crus devolvidos pela API (soma das janelas); `
 ## Erros de parse
 
 Um registro inválido (data ruim, `valor` ausente/vazio/com vírgula, ou não finito como `NaN`/`inf`) derruba a janela inteira com o mesmo tipo de exceção (`ValueError`, `KeyError` ou `TypeError`), e a mensagem traz o código da série, a janela e o registro problemático. Nada da janela é gravado no DuckDB (o JSON bruto fica, ver acima).
+
+---
+
+## Fase 3: demais fontes macro e de mercado (nov/2026)
+
+| Módulo | Fonte | Tabela(s) |
+|---|---|---|
+| `bcb_sgs.py` (sem mudanças) | BCB SGS, novas séries 432, 11, 1178, 12, 433, 13621 | `bronze.bcb_sgs` |
+| `bcb_focus.py` | BCB Focus, expectativas de mercado (API Olinda/OData) | `bronze.bcb_focus` |
+| `fred.py` | FRED (St. Louis Fed) | `bronze.fred` |
+| `yahoo.py` | Yahoo Finance via `yfinance` | `bronze.yahoo` (diário), `bronze.yahoo_intraday` (1h) |
+| `bronze_upsert.py` | upsert genérico idempotente (chave natural + coluna de payload bruto para detectar mudança) | — |
+| `run_all.py` | roda todas as fontes em sequência (para o GitHub Actions) | — |
+
+```bash
+.venv/Scripts/python.exe -m ingestion.run_all                 # tudo, incremental (tabela vazia = histórico completo)
+.venv/Scripts/python.exe -m ingestion.run_all --only fred yahoo
+.venv/Scripts/python.exe -m ingestion.bcb_sgs --series 432    # uma série SGS (uma por vez, por causa do WAF)
+.venv/Scripts/python.exe -m ingestion.bcb_focus [--dataset annual_cambio ...] [--full]
+.venv/Scripts/python.exe -m ingestion.fred [--series DGS10 DFF] [--start 2020-01-01]
+.venv/Scripts/python.exe -m ingestion.yahoo [--tickers EWZ] [--skip-intraday] [--full]
+```
+
+O `run_all` não para na primeira falha: registra o erro, segue para a próxima fonte e sai com código 1 se alguma falhou. Entre séries SGS há uma pausa de 20 s, além dos 3 s entre janelas do próprio `bcb_sgs`.
+
+As fontes novas seguem o contrato do SGS: o JSON bruto vai para `data/bronze/<fonte>/...` (imutável, `{"metadata", "response"}`, gravado antes da transação), cada página ou requisição é commitada separadamente, o upsert só altera uma linha quando o payload bruto muda, e `source_file`/`loaded_at` têm a mesma semântica. As métricas do CLI obedecem `fetched = duplicates + inserted + updated + unchanged`.
+
+### BCB SGS: séries novas
+
+Códigos conferidos na API (`/dados/ultimos/N`):
+
+| código | série | calendário | observações |
+|---|---|---|---|
+| 432 | Meta Selic (% a.a.) | **dias corridos**, inclusive fins de semana | Começa em 05/03/1999. **A API já traz datas futuras até a próxima reunião do Copom** (em 26/11/2026 ia até 09/12/2026). Com `--end` = hoje (o padrão) elas não entram. O silver não deve usar data > D. |
+| 11 | Selic efetiva diária (% a.d.) | dias úteis | Começa em 04/06/1986. **Vale 0,0 em 14–16/03/1990** (feriado bancário do Plano Collor). Antes do Real chega a 3,6% ao dia. |
+| 1178 | Selic efetiva anualizada, base 252 (% a.a.) | dias úteis | Mesma grade da 11. Antes do Real chega a 790.799% a.a.; depois, o máximo é 173,23. É a melhor série para o diferencial de juros contra o DFF. |
+| 12 | CDI diário (% a.d.) | dias úteis | Começa em 06/03/1986. Costuma vir com um dia útil de defasagem em relação à 11. |
+| 433 | IPCA, variação mensal (%) | mensal, datado no dia 1 do mês de referência | Começa em 01/1980 (pico de 82,39%). **O IBGE divulga por volta do dia 10 do mês seguinte**: o valor datado 01/10/2026 só existe a partir de ~10/11/2026. O gold precisa defasar pela data de divulgação, senão vaza futuro. |
+| 13621 | Reservas internacionais, total (US$ milhões) | dias úteis | Começa em 01/09/1998. O dado é do dia útil anterior (D-1). |
+
+A ordem do endpoint `/ultimos/N` não é garantida (a 1178 veio decrescente). O `bcb_sgs` não usa esse endpoint.
+
+### BCB Focus (Olinda)
+
+Endpoint: `https://olinda.bcb.gov.br/olinda/servico/Expectativas/versao/v1/odata/<EntitySet>?$filter=...&$orderby=...&$top=...&$skip=...&$format=json` (sem chave). O serviço tem 13 entity sets (ver `$metadata`).
+
+O que verificamos:
+- **O espaço precisa ir como `%20`.** O `requests` codifica espaço como `+`, e com isso o Olinda responde **HTTP 400** `"The types 'Edm.Boolean' and 'Edm.String' are not compatible."`. Por isso o módulo monta a query string com `urllib.parse.quote`. O erro vem como texto `/*{ "codigo": 400, ... }*/`, que não é JSON válido.
+- `$count=true` responde **HTTP 500 "Erro desconhecido"**, então não usamos.
+- Não encontramos limite de página no servidor: sem `$top`, veio o conjunto inteiro (147 mil registros, 5,6 MB, em 6 s). Mesmo assim paginamos com `$top=10000`/`$skip` e um `$orderby` determinístico (`Data,DataReferencia|Reuniao,baseCalculo`). Na carga histórica, a soma das páginas bateu exatamente com o total sem paginação (39.635 registros em Câmbio anual), então não houve buraco nem repetição. Se o BCB publicar dados no meio de uma paginação, alguma linha pode escapar, mas o lookback de 14 dias da execução seguinte relê o trecho.
+- **`Data` é a data a que a estatística se refere, não a data de publicação.** Em 26/11/2026, o último `Data` era 19/11/2026: o Focus sai às segundas com dados até a sexta anterior, e 20/11 foi feriado. Na prática, o dado de D só fica disponível alguns dias depois de D. **O gold deve aplicar uma defasagem de disponibilidade** (ex.: só usar `Data <= segunda-feira de publicação - 3 dias`) em vez de `Data <= D`. Daqui para frente, o `loaded_at` da primeira inserção registra a disponibilidade observada.
+- Dias sem pesquisa (feriados e fins de semana) não aparecem (ex.: 02/11/2026).
+- `baseCalculo`: 0 = respostas dos últimos 30 dias; 1 = apenas as atualizadas nos últimos 5 dias úteis. Guardamos as duas.
+- No histórico antigo, `numeroRespondentes`, `Minimo` e `Maximo` vêm nulos, por isso as colunas são anuláveis. A mediana nunca é nula nos conjuntos carregados.
+- `IndicadorDetalhe` vem `null` nos indicadores carregados e vira `''` para poder compor a PRIMARY KEY.
+- Revisões: não observamos nenhuma. O upsert compara o `record_raw` (JSON canônico do registro): se o BCB recalcular algo, a linha é atualizada.
+
+**Conjuntos escolhidos** (`--dataset`):
+
+| nome | entity set | indicador | por quê |
+|---|---|---|---|
+| `annual_cambio` | `ExpectativasMercadoAnuais` | Câmbio | Expectativa de câmbio para o fim do ano (a manchete do Focus), até 5 anos à frente. |
+| `annual_selic` | `ExpectativasMercadoAnuais` | Selic | Juros esperados para o fim de cada ano. |
+| `annual_ipca` | `ExpectativasMercadoAnuais` | IPCA | Inflação esperada (credibilidade e juro real). |
+| `monthly_cambio` | `ExpectativaMercadoMensais` | Câmbio | Expectativa para o fim de cada mês, no formato `MM/AAAA`. É o horizonte mais curto disponível e o mais próximo do alvo de 1 a 5 dias. |
+| `selic_meeting` | `ExpectativasMercadoSelic` | Selic | Trajetória esperada por reunião do Copom (`R8/2026`). Capta surpresas de política monetária melhor do que a anual. |
+
+Ficaram de fora as variantes **Top5** (amostra de 5 instituições, redundante e com menos histórico) e as de inflação 12/24 meses. Para incluí-las, basta acrescentar uma entrada em `DATASETS`.
+
+#### Contrato `bronze.bcb_focus`
+
+Grão: uma estatística por (entity set, indicador, detalhe, data, referência, base de cálculo). PK: `(endpoint, indicator, indicator_detail, date, reference, calc_base)`.
+
+| coluna | tipo | descrição |
+|---|---|---|
+| `endpoint` | VARCHAR | entity set do OData |
+| `indicator` | VARCHAR | `Indicador` (ex.: `Câmbio`) |
+| `indicator_detail` | VARCHAR | `IndicadorDetalhe`, `''` quando nulo |
+| `date` | DATE | `Data` |
+| `reference` | VARCHAR | `DataReferencia` (`2026`, `11/2026`) ou `Reuniao` (`R8/2026`) |
+| `calc_base` | INTEGER | `baseCalculo` (0 = 30 dias, 1 = 5 dias úteis) |
+| `mean`, `median`, `std_dev`, `min`, `max` | DOUBLE | estatísticas (podem ser nulas no histórico antigo) |
+| `respondents` | INTEGER | `numeroRespondentes` (nulo no histórico antigo) |
+| `record_raw` | VARCHAR | JSON canônico do registro (detecção de mudança) |
+| `source_file`, `loaded_at` | VARCHAR, TIMESTAMP | linhagem, como no SGS |
+
+Bronze: `data/bronze/bcb_focus/dataset=<nome>/<ts>_since<AAAAMMDD|full>_skip<NNNNNNN>.json`, um arquivo por página. Incremental: maior `Data` carregada do conjunto − 14 dias (`$filter=... and Data ge 'AAAA-MM-DD'`). A carga histórica gera cerca de 104 MB de JSON (o `indent=1` do `common.write_immutable_json` pesa); as execuções diárias geram poucos KB.
+
+O `metadata.url` gravado passa pelo `redact_url`, que re-codifica a query com `+`. Essa URL serve só como registro: para repetir a chamada no Olinda, é preciso trocar `+` por `%20`.
+
+### FRED
+
+Endpoint: `GET https://api.stlouisfed.org/fred/series/observations?series_id=..&api_key=..&file_type=json&observation_start=..&observation_end=..`.
+
+- **A chave é obrigatória** (`FRED_API_KEY`, lida do `.env` ou do ambiente) e nunca é logada nem gravada. A URL guardada no metadata passa pelo `redact_url` (`api_key=***`), o corpo JSON do FRED não devolve a chave e o `get_with_retry` só loga a classe das exceções de rede. Conferido: nenhum arquivo em `data/bronze/` contém a chave.
+- Os erros vêm em JSON com HTTP 400: série inexistente (`"The series does not exist."`) ou chave inválida (`"api_key is not registered"`). Os dois falham na hora, sem retry.
+- Limite de 120 requisições por minuto. Cada requisição devolve até 100.000 observações (`limit` padrão), em ordem crescente. A maior série, DFF (desde 1954, em dias corridos), tem 26.445, então basta **uma requisição por série, sem paginação**. Se algum dia vier `count > len(observations)`, o módulo falha em vez de truncar.
+- **O valor `"."` indica observação ausente** (feriado nos EUA ou dia sem cotação). **A linha é mantida**, com `value = NULL` e `value_raw = '.'`. Assim o silver vê o buraco explicitamente e decide entre forward-fill e descarte, em vez de confundi-lo com uma data que não veio.
+- Vintages: cada observação traz `realtime_start`/`realtime_end` (ALFRED). Pedimos sempre a vintage corrente e guardamos o `realtime_start`. Quando o FRED revisa um valor, o `value_raw` muda e o upsert atualiza a linha. Ou seja, o bronze guarda a última vintage, não o histórico de vintages.
+- Defasagem: DTWEXBGS e DEXBZUS saem uma vez por semana (release H.10, às segundas, com dados até a sexta anterior). As demais saem com D-1. Por isso o lookback padrão é de 30 dias.
+
+| series_id | série | começa | obs. |
+|---|---|---|---|
+| `DTWEXBGS` | Dólar amplo nominal (jan/2006 = 100) | 2006-01-02 | semanal (H.10) |
+| `DGS10` | Treasury 10 anos (%) | 1962-01-02 | |
+| `DGS2` | Treasury 2 anos (%) | 1976-06-01 | extra: inclinação da curva e front-end |
+| `DFF` | Fed Funds efetivo (%) | 1954-07-01 | **dias corridos** (inclui fins de semana), nenhum `"."` |
+| `VIXCLS` | VIX | 1990-01-02 | |
+| `DCOILBRENTEU` | Brent spot (US$/barril) | 1987-05-20 | tem mais `"."` (1.173), por causa dos feriados europeus |
+| `DEXBZUS` | BRL por USD, noon buying rate de NY | 1995-01-02 | extra: segunda fonte para o câmbio, com diferença média de 0,21% contra a PTAX |
+
+#### Contrato `bronze.fred`
+
+PK `(series_id, date)`. Colunas: `series_id` VARCHAR, `date` DATE, `value` DOUBLE (NULL quando `"."`), `value_raw` VARCHAR, `realtime_start` DATE, `source_file`, `loaded_at`. Bronze: `data/bronze/fred/series=<id>/<ts>_<inicio>_<fim>.json`.
+
+### Yahoo Finance (yfinance 1.8.0)
+
+- Sem chave. O `yfinance` raspa o endpoint de chart do Yahoo, que **não é oficial** e pode quebrar ou mudar sem aviso. Como a biblioteca não expõe o corpo HTTP, o bronze guarda o DataFrame devolvido serializado como registros (`ts` ISO com offset, OHLC, `adj_close`, `volume`), com a versão do `yfinance`, os parâmetros da chamada e o `history_metadata`.
+- Usamos `auto_adjust=False` e `actions=False`, e guardamos `close` e `adj_close` (para FX e índices, os dois são iguais).
+- Exceções: o módulo liga `yf.config.debug.hide_exceptions = False`, porque o `raise_errors=True` foi depreciado na 1.8. Sem isso, o `yfinance` só loga o erro e devolve um DataFrame vazio. `YFPricesMissingError` (período fora do limite ou sem barras) e HTTP 404 (símbolo inexistente) não têm retry. Os demais erros têm 4 tentativas com backoff.
+- **As barras de 1h só existem para os últimos 730 dias.** Fora disso, a resposta é `"The requested range must be within the last 730 days"`. A carga intradiária começa em hoje − 729 dias e o histórico vai crescendo daí em diante, já que o bronze não apaga nada.
+- **A barra do dia (ou da hora) corrente é parcial** e muda a cada execução; foi por isso que a 2ª execução teve `updated=1` no DXY. Em 26/11/2026, a barra do `^BVSP` veio com `open = high = low = 0` e `close` de 176.799 (+6% sobre a véspera, provavelmente errado). O silver deve **descartar barras com O/H/L = 0 e a barra do dia corrente**. O lookback (10 dias no diário, 3 no 1h) relê e corrige essas barras.
+- **A barra diária do `USDBRL=X` segue o dia de Londres** (`exchangeTimezoneName = Europe/London`, de 00:00 a 00:00 UTC), não o horário da PTAX. Contra a PTAX venda, a diferença média do close é de 0,52% (p99 de 2,7%), com outliers: **em 26/10/2026 o Yahoo marcou 4,96 e a PTAX, 5,50** (−9,8%, tick ruim). Para comparar com a PTAX, use o intradiário de 1h nas barras de 13h a 17h UTC (10h a 14h BRT, as janelas da PTAX). Em 26/11/2026 essas barras ficaram entre 5,725 e 5,749, e a PTAX fechou em 5,7446.
+- `Volume` é sempre 0 em FX (`USDBRL=X`) e quase sempre 0 em `DX-Y.NYB`. No `^BVSP` é 0 em 40% das linhas, todas do histórico antigo.
+- Antes de 1994, o `^BVSP` está em pontos de outra base (o menor close é 23,7). Cortar da mesma forma que a PTAX.
+
+| ticker | o quê | fuso | começa |
+|---|---|---|---|
+| `USDBRL=X` | USD/BRL spot (1d e 1h) | Europe/London | 2003-12-01 (1h: últimos 730 dias) |
+| `^BVSP` | Ibovespa | America/Sao_Paulo | 1993-04-27 |
+| `EWZ` | ETF iShares MSCI Brazil (US$) | America/New_York | 2000-07-14 |
+| `DX-Y.NYB` | DXY da ICE (6 moedas), complementa o DTWEXBGS amplo | America/New_York | 1971-01-04 |
+
+#### Contratos
+
+- `bronze.yahoo` (diário): PK `(ticker, date)`, em que `date` é a data da barra no fuso da bolsa. Colunas: `open`, `high`, `low`, `close`, `adj_close` (DOUBLE), `volume` (BIGINT), `currency`, `exchange_tz`, `record_raw` (JSON da barra, para detectar mudança), `source_file`, `loaded_at`. A chave usa a data e não o timestamp porque o Yahoo desloca o horário da barra diária no horário de verão.
+- `bronze.yahoo_intraday`: PK `(ticker, interval, ts_utc)`, em que `ts_utc` é o início da barra em UTC. A coluna `date_local` guarda a data no fuso da bolsa; as demais colunas são iguais às do diário.
+
+Bronze: `data/bronze/yahoo/interval=<1d|1h>/ticker=<ticker sanitizado>/<ts>_<inicio|max>_<fim>.json`. No nome, `^` vira `IDX_`, e `=` e `.` viram `_`.
+
+### Nota sobre o DuckDB 2.x
+
+O `con.register()` falha com `ResourceInUseException` ("connection has an unfinished result") quando o resultado do `execute()` anterior não foi lido até o fim, como depois de um `fetchone()` num `SELECT max(...)`. Por isso os módulos novos usam `fetchall()`, e o `bronze_upsert` executa o `BEGIN` antes do `register`. O `bcb_sgs.upsert` só funciona porque o `load_frame` executa `BEGIN TRANSACTION` antes de chamar o `register`, o que é frágil.

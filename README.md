@@ -19,6 +19,12 @@ py -3.12 -m venv .venv                                            # Windows (no 
 
 `requirements-dev.txt` inclui as dependências de produção (`requirements.txt`) e as de teste (pytest).
 
+Ingestão completa (BCB SGS, Focus, FRED e Yahoo Finance → `data/bronze/` e DuckDB); precisa de `FRED_API_KEY` no `.env`:
+
+```bash
+.venv/Scripts/python.exe -m ingestion.run_all
+```
+
 Testes:
 
 ```bash

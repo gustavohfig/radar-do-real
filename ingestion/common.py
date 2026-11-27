@@ -64,6 +64,10 @@ class HttpResponse:
 
     `parsed` optionally carries the already-decoded JSON body (get_with_retry fills it, so
     the body is parsed once per request); it is excluded from equality and repr.
+
+    Do not derive a response with `dataclasses.replace(resp, text=...)`: it would carry the
+    old `parsed` along, so `.json()` would return a body that no longer matches `text`.
+    Build a new HttpResponse (without `parsed`) instead.
     """
 
     status: int
@@ -73,7 +77,11 @@ class HttpResponse:
     parsed: Any = field(default=_UNPARSED, compare=False, repr=False)
 
     def json(self) -> Any:
-        """Decoded JSON body, parsed at most once (cached). None for an HTTP 204."""
+        """Decoded JSON body, parsed at most once (cached). None for an HTTP 204.
+
+        The returned object is the shared cached value (every call returns the same one):
+        treat it as read-only and copy it before mutating.
+        """
         if self.parsed is _UNPARSED:
             object.__setattr__(self, "parsed", None if self.status == 204 else json.loads(self.text))
         return self.parsed
@@ -131,12 +139,12 @@ def get_with_retry(
             ctype = resp.headers.get("Content-Type", "")
             if resp.status_code in ok_status:
                 if resp.status_code == 204:
-                    return HttpResponse(204, full_url, ctype, resp.text, None)
+                    return HttpResponse(204, full_url, ctype, resp.text, parsed=None)
                 if not expect_json:
                     return HttpResponse(resp.status_code, full_url, ctype, resp.text)
                 body, problem = _parse_json_body(ctype, resp.text)
                 if problem is None:
-                    return HttpResponse(resp.status_code, full_url, ctype, resp.text, body)
+                    return HttpResponse(resp.status_code, full_url, ctype, resp.text, parsed=body)
                 if not 200 <= resp.status_code < 300:
                     raise HttpError(resp.status_code, resp.url, f"{problem}: {resp.text}")
                 last_error = problem
@@ -165,11 +173,6 @@ def _parse_json_body(content_type: str, text: str) -> tuple[Any, str | None]:
         return json.loads(text), None
     except ValueError as exc:  # JSONDecodeError subclasses ValueError
         return None, f"invalid JSON body ({type(exc).__name__} at char {getattr(exc, 'pos', '?')}; likely truncated)"
-
-
-def _json_body_problem(content_type: str, text: str) -> str | None:
-    """Why a response body is not usable JSON, or None if it is."""
-    return _parse_json_body(content_type, text)[1]
 
 
 def write_immutable_json(path: Path, payload: dict[str, Any]) -> None:

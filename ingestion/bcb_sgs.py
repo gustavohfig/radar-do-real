@@ -213,8 +213,10 @@ def ensure_table(con: duckdb.DuckDBPyConnection) -> None:
 
 def last_loaded_date(con: duckdb.DuckDBPyConnection, code: int) -> date | None:
     """Most recent observation date already loaded for the series."""
-    row = con.execute(f"SELECT max(date) FROM {TABLE} WHERE series_code = ?", [code]).fetchone()
-    return row[0] if row else None
+    # fetchall(), not fetchone(): it fully consumes the result, so a later con.register()
+    # cannot hit DuckDB 2.x's ResourceInUseException over a pending result (see upsert).
+    rows = con.execute(f"SELECT max(date) FROM {TABLE} WHERE series_code = ?", [code]).fetchall()
+    return rows[0][0] if rows else None
 
 
 def resolve_start(con: duckdb.DuckDBPyConnection, code: int, start: date | None, lookback_days: int) -> date:
@@ -228,19 +230,25 @@ def resolve_start(con: duckdb.DuckDBPyConnection, code: int, start: date | None,
 
 
 def upsert(con: duckdb.DuckDBPyConnection, frame: pd.DataFrame) -> tuple[int, int, int]:
-    """Idempotent upsert on (series_code, date). Returns (inserted, updated, unchanged)."""
+    """Idempotent upsert on (series_code, date). Returns (inserted, updated, unchanged).
+
+    DuckDB 2.x: con.register() raises ResourceInUseException while a previous execute()
+    result on this connection is not fully consumed (e.g. after a fetchone()). Callers
+    should run it right after another execute() (load_frame's BEGIN closes any pending
+    result) and this module only reads results with fetchall().
+    """
     if frame.empty:
         return 0, 0, 0
     con.register("incoming", frame)
     try:
-        inserted, updated = con.execute(
+        [(inserted, updated)] = con.execute(
             f"""
             SELECT count(*) FILTER (WHERE t.date IS NULL),
                    count(*) FILTER (WHERE t.date IS NOT NULL AND t.value_raw <> i.value_raw)
             FROM incoming i
             LEFT JOIN {TABLE} t USING (series_code, date)
             """
-        ).fetchone()
+        ).fetchall()
         con.execute(
             f"""
             INSERT INTO {TABLE}
@@ -269,6 +277,8 @@ def build_frame(path: Path, rows: list[tuple[int, date, float, str]], run_ts: da
 
 def load_frame(con: duckdb.DuckDBPyConnection, frame: pd.DataFrame) -> tuple[int, int, int]:
     """Upsert one frame in its own transaction."""
+    # BEGIN must stay before upsert(): as a fresh execute() it also closes any pending
+    # result, which DuckDB 2.x requires before con.register().
     con.execute("BEGIN TRANSACTION")
     try:
         counts = upsert(con, frame)
