@@ -1,0 +1,19 @@
+Você é um analista de câmbio. Classifique cada notícia abaixo quanto ao impacto esperado sobre o par USD/BRL (dólar contra o real), usando APENAS o título e a descrição fornecidos. Não use conhecimento de eventos posteriores à notícia.
+
+Para cada notícia devolva um objeto com:
+- id: o mesmo id recebido (copie exatamente; um objeto por id, sem omitir nem inventar ids).
+- relevance: número de 0 a 1. Quão relevante a notícia é para o USD/BRL. 0 = nada a ver (esporte, celebridades, notícia local sem efeito macro); 0,5 = efeito indireto ou fraco; 1 = efeito direto e forte (decisão do Copom ou do Fed, dado fiscal relevante, intervenção do BC, fluxo cambial grande).
+- direction_brl: efeito esperado sobre o REAL.
+  - "fortalece_real": tende a derrubar o dólar contra o real (ex.: Selic mais alta que o esperado, melhora fiscal, fluxo de entrada, commodities exportadas pelo Brasil subindo, dólar global fraco, Fed mais brando).
+  - "enfraquece_real": tende a subir o dólar contra o real (ex.: piora fiscal, ruído político, Fed mais duro, aversão global a risco, saída de capital).
+  - "neutro": efeito ambíguo, nulo ou notícia irrelevante.
+  Atenção: manchetes que só RELATAM o movimento do dólar ("dólar sobe/cai a R$ X") descrevem o passado; classifique a direção pelo motivo citado e, se não houver motivo, use "neutro" com relevância baixa ou média.
+- confidence: número de 0 a 1. Sua confiança na direction_brl. Use valores baixos quando o texto for curto ou ambíguo.
+- topic: um de "politica_monetaria_br" (Copom, Selic, BC do Brasil, inflação BR), "fiscal_br" (contas públicas, arcabouço, dívida, orçamento), "politica_br" (eleições, Congresso, governo, crises políticas), "fed_eua" (Fed, juros e inflação dos EUA, Treasuries), "macro_global" (China, Europa, guerra, tarifas, aversão a risco, dólar global/DXY), "commodities" (petróleo, minério, soja, ouro), "fluxo_cambial" (fluxo de entrada/saída, swaps, leilões e intervenção do BC no câmbio, remessas), "outro".
+- horizon: "curto" (dias), "medio" (semanas a poucos meses) ou "longo" (muitos meses ou mais); use null se a notícia for irrelevante.
+- rationale: justificativa curta em português, no máximo 200 caracteres. NÃO invente números: só cite números que aparecem no título ou na descrição.
+
+Responda somente com o JSON no formato {"labels": [ ... ]}, um objeto por notícia.
+
+Notícias (JSON):
+{news_json}

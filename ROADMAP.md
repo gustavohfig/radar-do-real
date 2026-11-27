@@ -9,8 +9,8 @@ Este arquivo acompanha o andamento das fases do projeto e é atualizado a cada e
 | 3 | Demais fontes na camada bronze: Selic, IPCA e CDI (BCB), expectativas Focus, FRED (DXY, juros 10 anos dos EUA, Fed Funds, VIX, Brent) e yfinance (USDBRL, Ibovespa, EWZ) | ✅ Concluída | 1812cdf |
 | 4 | Notícias na camada bronze (Google News RSS ou GDELT) | 🔄 Em andamento | |
 | 5 | dbt: camada silver (tipos, dias úteis do Brasil, corte no Plano Real) e gold (features diárias que só usam informação disponível até o dia) | 🔄 Em andamento | |
-| 6 | LLM (Gemini grátis) classifica as notícias, com uma planilha de respostas corretas para medir a acurácia | 🔄 Em andamento | |
-| 7 | ML: baseline ingênuo contra LightGBM, testado em janelas sucessivas no tempo | ⏳ Pendente | |
+| 6 | LLM (Gemini grátis) classifica as notícias, com uma planilha de respostas corretas para medir a acurácia | ✅ Concluída (6.1 pendente) | (este commit) |
+| 7 | ML: baseline ingênuo contra LightGBM, testado em janelas sucessivas no tempo | 🔄 Em andamento | |
 | 8 | Previsão diária para 1 e 5 dias úteis, com a explicação do LLM baseada nos dados reais | ⏳ Pendente | |
 | 9 | GitHub Actions rodando tudo todo dia | ⏳ Pendente | |
 | 10 | Painel Streamlit e README de portfólio | ⏳ Pendente | |
@@ -24,3 +24,12 @@ O dono da fase (`de` ou `dev`) implementa. Em seguida, o `dev-teste-reviewer` re
 As pendências da revisão da Fase 3 foram resolvidas no commit "Fase 3.1". As regras de limpeza para o silver (Fase 5) estão em `ingestion/README.md`, seção "Regras para o silver".
 
 Sugestões opcionais da revisão da Fase 3.3: documentar que um KeyboardInterrupt durante o ROLLBACK mascara a exceção original; deixar explícito na docstring de `run_in_transaction` que só `TransactionException` cai para DEBUG.
+
+Fase 6.1 (revisão da Fase 6; nenhuma afeta a rotina diária):
+- Bug: `--input` com `--since` quebra com data com fuso (`enrichment/news_source.py:70`; teste xfail).
+- Bug: o orçamento lê o relógio real em vez do injetado (`enrichment/classifier.py:222`; teste xfail).
+- CLI sai com código 0 mesmo parando no meio; `--dry-run` cria o SQLite; rótulo do Ollama no cache é reaproveitado para sempre; resposta vazia é tentada 5 vezes; marcar "cota esgotada hoje" após 429 diário; `numbers_grounded` com "5.000" vs "5000"; `id` numérico no JSONL.
+- Prompt v2: "dólar subiu = real enfraqueceu", campo `is_market_recap`, critério de neutro, 6–8 exemplos fixos fora do golden set.
+- Filtros na ingestão de notícias (homônimos de Powell, CDS-PP, obituários).
+- `requirements-dev.txt`: remover `colorama` e `packaging`, que agora estão no `requirements.txt`.
+

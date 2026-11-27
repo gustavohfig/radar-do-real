@@ -1,0 +1,78 @@
+news_id,title,description,published_at_utc,relevance_bin,direction_brl,topic,horizon,notes
+4c95354d2788b9cd9165cad54b70e56a,"Mercado eleva projeção da Selic para 13,75% em 2026",,2026-11-09 08:00:00,media,fortalece_real,politica_monetaria_br,medio,Focus: Selic esperada mais alta = carry maior
+685a27bb938056fc32369e36bafcec4c,Alta do dólar ameaça inflação e atividade,,2026-11-18 08:00:00,media,neutro,politica_monetaria_br,medio,"consequencia do cambio, nao causa"
+e551892f66a3316001da9c50986d5c0f,Campanha Copom Conectado é realizada em Teófilo Otoni,,2026-11-19 17:43:23,baixa,neutro,outro,,ruido: campanha local homonima de Copom
+30f03260ebfbc995693ef37ceb874b9b,Alta do dólar após eleições pode levar Copom a adotar mais cautela nos cortes de juros,,2026-10-28 07:00:00,alta,fortalece_real,politica_monetaria_br,medio,cautela nos cortes = juros mais altos
+7d2657fb2dd5fc2e31dcb040ad05af80,Galípolo depõe à PF como testemunha no caso Banco Master,,2026-10-06 07:00:00,baixa,neutro,politica_br,,"caso policial, sem efeito macro direto"
+4412d236d8458c14822b70131a2ab4ab,"Dívida pública em reais não garante juros menores para o Brasil, diz Galípolo",,2026-11-10 08:00:00,media,neutro,fiscal_br,medio,"opiniao do BC, sem decisao"
+af0eecae28e387260e78bdeea251ee71,Fed mantém juros nos EUA. Dois dirigentes defendem nova alta diante da inflação,,2026-10-28 07:00:00,alta,enfraquece_real,fed_eua,curto,Fed com vies de alta
+1d44bded32c038e43a29bc194fe26f2e,"Banco Central da Turquia eleva previsão de inflação para 2026 a 29,5%",,2026-11-12 08:00:00,baixa,neutro,macro_global,,"Turquia, sem canal para o BRL"
+f8b05d83498a654dcfbe9a991206a428,Inflação de setembro fura teto da meta e divide o mercado sobre os rumos da Selic,,2026-10-09 07:00:00,media,neutro,politica_monetaria_br,medio,inflacao alta divide aposta: ambiguo
+c273e18fd7385d79d12005b3dad6829e,Brazil Real Nears Post-Vote Low as Dovish Minutes Add Pressure,,2026-11-10 08:00:00,alta,enfraquece_real,politica_monetaria_br,curto,ata dovish pressiona o real
+3c9ae187c5c5063f575b9e1eac8c792b,"Dólar recua com vitória dos democratas nas eleições dos EUA, enquanto mercado aguarda decisão do Copom",,2026-11-04 08:00:00,alta,fortalece_real,macro_global,curto,dolar recua com evento externo
+465ce5c1e496aed15fbfc51be345d5d4,EDITORIAL FOLHA DE S. PAULO: Plano fiscal mostra que Lula ainda aposta em remendos,,2026-11-22 18:42:00,media,enfraquece_real,fiscal_br,medio,editorial critico ao plano fiscal
+1065e5c7796afe37ee1e6a99a2f8166f,CDS-PP defende Orçamento dos Açores para 2027 com prioridades sociais e exige maior apoio da República,,2026-11-10 08:00:00,baixa,neutro,outro,,ruido: Portugal/Acores
+e42699a22ae71f4da14f8aa5e2337afb,"IFI alerta para desaceleração do crescimento e risco fiscal, citando cenário complexo para 2027",,2026-11-19 16:08:00,media,enfraquece_real,fiscal_br,medio,alerta de risco fiscal
+a7f4aa4c421db182b501576fd48e7618,Câmara dos Deputados aprova ajuste fiscal sem alterações,,2026-11-23 08:00:00,alta,fortalece_real,fiscal_br,medio,ajuste fiscal aprovado
+2ddd1abff9d795d2d0e9a5d25199ffbd,Goldman Sachs rebaixa ações do Brasil e alerta para risco fiscal,,2026-11-21 22:00:52,alta,enfraquece_real,fiscal_br,curto,rebaixamento por risco fiscal
+f73c1e9e086037fd3b3c1ab3cfefbdcc,"Dívida Pública Contrariando as expectativas das ruas, Lula reafirma compromisso com ajuste fiscal",,2026-11-07 08:00:00,media,fortalece_real,fiscal_br,medio,compromisso fiscal reafirmado
+5d3103f0dff81e5064b2ef377679fe77,"Dívida pública do Brasil chega a R$ 11,1 trilhões em setembro e déficit nominal acumula R$ 1,2 trilhão em 12 meses",,2026-10-29 07:00:00,alta,enfraquece_real,fiscal_br,medio,dado de divida/deficit ruim
+f55beb6eb3bfd648ba38026e1225b01d,"Sem ajuste fiscal crível, há risco de recessão no próximo governo Lula, diz Srour",,2026-10-25 07:00:00,media,enfraquece_real,fiscal_br,medio,alerta de recessao sem ajuste
+fc121851e6d3c6082d062aaf6adc5ec7,"Dólar recua a R$ 5,90 com expectativa de novo ajuste nas contas públicas",,2026-11-24 23:20:53,alta,fortalece_real,fiscal_br,curto,motivo citado: expectativa de ajuste
+2e7059cad2b9d8e6c1cc10ccfd338274,Dólar sobe quase 2% e Ibovespa recua com preocupações sobre as contas públicas,,2026-11-16 08:00:00,alta,enfraquece_real,fiscal_br,curto,motivo citado: contas publicas
+5ae186c5ba2fa5c6e8fde71916d24e89,Lula team readies Brazil fiscal plan in bid to calm market jitters,,2026-11-11 08:00:00,alta,fortalece_real,fiscal_br,curto,plano fiscal para acalmar mercado
+fcbde9420b7640b6e56d804596e5bd43,Brazilian Real: Debt concerns cap rebound potential – BBH,,2026-11-24 12:56:54,alta,enfraquece_real,fiscal_br,medio,divida limita recuperacao do real
+bbb9853529c6d09e4f3011ff69e527e4,"Dólar fecha a R$5,82 com foco em medidas fiscais",,2026-11-25 21:08:22,media,neutro,fiscal_br,curto,so relata o fechamento; 'foco' sem direcao
+8a69364c0a26dfd87106d641efdcc220,Sessão do Senado,,2026-11-10 08:00:00,baixa,neutro,politica_br,,titulo vazio de conteudo
+9b5f652f7a4ce256ebaad6ad4f3d8ec0,Dólar cai abaixo de R$ 5. Até onde vai o rali eleitoral?,,2026-10-06 07:00:00,alta,fortalece_real,politica_br,curto,rali eleitoral
+e61e8afcbbfa05f623410c66f4423119,Durigan reage a Lara Resende e diz que governo Lula não vai tabelar taxa de juros,,2026-11-01 07:00:00,media,fortalece_real,politica_br,medio,afasta medo de interferencia nos juros; ambiguo
+a9df1252bfdef0ded3c156e8d1041d2a,Incerteza na equipe econômica de Lula 4 trava mercado e pressiona dólar e juros,,2026-11-03 08:00:00,alta,enfraquece_real,politica_br,curto,incerteza na equipe economica
+14ed802e9a2464e10a37f781e701ca0d,Dólar sobe e Ibovespa cai após pesquisa indicar empate técnico entre Flávio e Lula,,2026-10-15 07:00:00,alta,enfraquece_real,politica_br,curto,pesquisa eleitoral
+8ee125fc57319fb7bcfa4423f399128d,Real se desvaloriza mais de 17% desde vitória de Lula e impulsiona ativos de proteção,,2026-11-23 02:00:00,alta,enfraquece_real,politica_br,medio,depreciacao atribuida a eleicao
+e3defc89b8e90c2cb9c5dc3a44918124,Market Sees 'Right' Turn: Brazil's Real Spikes 3% As Bolsonaro Trumps Lula In First Round Vote,,2026-10-05 07:00:00,alta,fortalece_real,politica_br,curto,resultado do 1o turno favorito do mercado
+43e359a7acc6c3e26227c884e3f90c4f,"As eleições de 2015 e o quadro político delas resultante: responder a mentiras, repor a verdade",,2026-11-19 13:56:28,baixa,neutro,outro,,ruido: politica de Portugal
+d7cfe4b22041c2860f10f42879383cbd,Dólar sobe com cautela eleitoral e avanço do petróleo,,2026-10-23 07:00:00,alta,enfraquece_real,politica_br,curto,cautela eleitoral + petroleo
+104c16d41b027ec1694c6613471be790,Ibovespa e dólar avançam com foco em cenário eleitoral e petróleo,,2026-10-08 07:00:00,media,enfraquece_real,politica_br,curto,dolar avanca com cenario eleitoral
+14c6e8996e42fcee8f265ae92d1788a4,"Olympic Champion Ariarne Titmus and Partner Mac Powell Announce Pregancy; ""Our Little Love""",,2026-11-11 08:00:00,baixa,neutro,outro,,ruido Powell: celebridade
+9de1934c7f17bd0baaa2312087358806,Norman Powell has 33 points in win over Hawks Friday,,2026-11-13 08:00:00,baixa,neutro,outro,,ruido Powell: esporte (NBA)
+30fb75a6113152b0777bc68080e9c582,Dollar Strengthens on Oil Surge & Hawkish Fed Policy: ETFs to Benefit,,2026-10-02 07:00:00,alta,enfraquece_real,fed_eua,curto,Fed hawkish fortalece o dolar
+1653662920dd5cb8f104a62665f8682b,Pres. Donald Trump establishes committee to investigate Federal Reserve’s Lisa Cook in latest effort to fire her,,2026-10-09 07:00:00,media,neutro,fed_eua,medio,ataque a independencia do Fed: ambiguo
+35d6a37acaedfaf3e371beab143a4c7e,"Fed mantém taxa de juros nos EUA em 3,75% a 4%",,2026-10-28 07:00:00,alta,neutro,fed_eua,curto,manutencao esperada
+d9b237749f1d716e9129aad22c6f5fdd,Deutsche Bank expects Fed rate hike in January 2027 after hot inflation data,,2026-11-10 08:00:00,alta,enfraquece_real,fed_eua,medio,aposta em alta do Fed
+4895bfb2f1d0068f905c1e9972faa072,The Fed's building renovations and Trump's push to oust Powell,,2026-09-30 07:00:00,media,neutro,fed_eua,medio,"Powell real, sem decisao de juros"
+d7d2c67a77c8a30d548f5563d896a07b,Glen Powell is a country star on the rocks in ‘The Comeback King’ trailer,,2026-11-20 11:49:01,baixa,neutro,outro,,ruido Powell: ator
+440013aa4690b971e9c7c023a39f53c4,Bulls G Norman Powell sidelined by mild hamstring injury,,2026-11-22 20:00:43,baixa,neutro,outro,,ruido Powell: esporte (NBA)
+a3baec0764cb3ccb6fcfc6de197ad53f,Tokyo FX: Dollar-Yen Firms in Lower 159 Range as Fed Rate Hike Expectations Support,,2026-11-27 01:25:00,media,enfraquece_real,fed_eua,curto,dolar firme com aposta de alta do Fed (iene)
+cce228562a71623030d62d703095c40b,"O dólar supera o Bitcoin, o ouro e as ações com aumento dos temores de alta dos juros pelo Fed",,2026-11-21 16:45:39,alta,enfraquece_real,fed_eua,curto,dolar global forte com Fed
+84267963873921e5dd7c88c44d00a197,"Dólar sobe a R$ 5,03 e Ibovespa cai 0,18% com inflação dos EUA",,2026-10-14 07:00:00,alta,enfraquece_real,fed_eua,curto,motivo citado: inflacao dos EUA
+853949fb8a0faaf7fe79dcb89a5cd6c4,"Dólar à vista dispara, bate R$ 5,86 e renova máxima em 19 meses com juros americanos no foco",,2026-11-18 08:00:00,alta,enfraquece_real,fed_eua,curto,motivo citado: juros americanos
+5655121dd26534d2bd6c4ae6d2dc6715,Petróleo opera abaixo de US$ 100 após revés de Trump elevar apostas no fim da guerra com Irã,,2026-11-05 08:00:00,media,neutro,commodities,curto,petroleo cai (ruim p/ exportador) mas alivio de risco: ambiguo
+990bea7f2a10f3a1e41817bcd0ea276b,"US Dollar Index (DXY) rises above 103.00, highest since April 2025 on Fed bets, Iran risks",,2026-11-12 08:00:00,alta,enfraquece_real,macro_global,curto,DXY em alta
+39f490da31b01173d4d323e3f2a1770f,US dollar outlook: DXY finds fresh support as risk aversion deepens,,2026-11-25 17:00:33,alta,enfraquece_real,macro_global,curto,aversao a risco + DXY
+4b3363f0b6928b775cbe7722595d2fd0,"Guerra nuclear, petróleo, ONU e mais: veja ponto a ponto do que foi definido em reunião entre Trump, Putin e Xi",,2026-11-19 14:25:54,media,neutro,macro_global,medio,geopolitica sem direcao clara
+bfc7e4b72fd4cf52ae0bee752e50e7c5,"Today Currency Exchange Rates in Pakistan, Dollar, Euro, Riyal, Dirham – 23 October 2026",,2026-10-23 07:00:00,baixa,neutro,outro,,ruido: cotacoes no Paquistao
+309341a608a61f6f269c704580632dd0,"Sem consenso, COP31 é retrocesso na luta contra crise climática",,2026-11-23 22:00:00,baixa,neutro,outro,,ruido: clima
+68f3a99926f31853d5ce23bfe4a6f156,Minério de ferro sobe 1% com aposta em alta menor do Fed,,2026-11-24 13:49:07,media,fortalece_real,commodities,curto,minerio sobe + Fed menos duro
+23a1cf54a8d71b4608e5266d473d8b75,Brent atinge US$ 117 o barril e caminha para 4º mês consecutivo de alta de dois dígitos,,2026-10-30 07:00:00,media,neutro,commodities,curto,petroleo alto: termos de troca vs inflacao/risco; ambiguo
+b4e7f5e62e9637a91f1c0897bb4c7c24,AIE prevê excesso de oferta de petróleo no quarto trimestre deste ano,,2026-11-13 08:00:00,media,neutro,commodities,medio,"previsao de oferta, efeito indireto"
+8fd7b5a1c38af9cb46ebc50b14666667,Petrobras Anuncia Nova Descoberta de Petróleo na Foz do Amazonas,,2026-10-02 07:00:00,baixa,neutro,commodities,,"descoberta de longo prazo, sem efeito no cambio"
+e7868a533dfdec2588472f3ea7929525,Preço do algodão sobe no Brasil com exportações fortes e dólar em alta,,2026-11-25 12:37:00,baixa,neutro,commodities,,"algodao, efeito do cambio e nao sobre ele"
+3d42cd0fff19ae7d338ff13860b0d5eb,"Dólar em alta, minério e petróleo em queda: o real pode perder mais força?",,2026-11-19 10:00:00,alta,enfraquece_real,commodities,curto,minerio e petroleo em queda
+8ecbb7ecf622aa74339d7b780ea1b2f4,"Após duas sessões em queda, dólar volta a subir com alta do petróleo",,2026-10-07 07:00:00,alta,enfraquece_real,commodities,curto,motivo citado: alta do petroleo
+5c247425b936981c0e84ed981ce86590,How Indian Output and a Softer Brazilian Real Are Shaping London White Sugar for Associated British Foods (LSE:ABF) and Rogers Sugar (TSX:RSI),,2026-11-24 08:12:00,baixa,neutro,commodities,,"acucar em Londres, real so citado"
+708ccee9a28c5432eafb8c6e17258e77,Fluxo cambial do Brasil fica negativo em US$ 765 milhões em novembro até dia 13,,2026-11-18 08:00:00,alta,enfraquece_real,fluxo_cambial,curto,fluxo negativo
+630324dd76a9a155ac4aa32c247c1465,"Estrangeiros não poupam críticas à intervenção do BC e veem espaço para dólar testar R$ 6,50",,2026-11-19 23:11:45,alta,enfraquece_real,fluxo_cambial,curto,estrangeiros veem dolar mais alto
+a34f12f9db070a4debc9749c266f36df,BC retoma leilões de swap cambial a partir de segunda,,2026-10-14 07:00:00,alta,fortalece_real,fluxo_cambial,curto,oferta de swap pelo BC
+ca63aeb8bc51d1ca0cf1a4b22fd7d6cc,BC vende US$ 1 bilhão em leilão à vista para conter alta do dólar,,2026-11-19 16:05:35,alta,fortalece_real,fluxo_cambial,curto,venda de dolar a vista pelo BC
+e9a6098fb6a4971526caf423e9dcd1cd,"Dólar sobe a R$ 5,93 mesmo com intervenção do BC",,2026-11-20 02:06:06,alta,enfraquece_real,fluxo_cambial,curto,pressao supera a intervencao
+34090d75c692d73703bc72d0685155ed,ExxonMobil leva 1 milhão de barris da União em leilão da PPSA com mudanças nos lotes,,2026-11-26 19:37:16,baixa,neutro,commodities,,"ruido: leilao de petroleo, nao de cambio"
+b29e13c1cef568b15d567466824dacae,"Sad News: Doug Powell, the Man Behind barfblog, Has Died",,2026-11-09 08:00:00,baixa,neutro,outro,,ruido Powell: obituario
+093ab2fda80441d71bd6962a574e6c70,"Fluxo cambial está negativo em US$ 6,01 bilhões em setembro até dia 22",,2026-09-28 07:00:00,alta,enfraquece_real,fluxo_cambial,curto,fluxo negativo
+a345774eb6cf96c1fe8909aabe612946,Brazil’s central bank steps in to stem real’s slide since Lula’s re-election,,2026-11-19 19:25:18,alta,fortalece_real,fluxo_cambial,curto,intervencao do BC
+78ac150ce62cfd282000ffb6511e75d9,BC concede licença de DTVM à Foxbit e de câmbio para Binance,,2026-11-24 21:17:04,baixa,neutro,outro,,licenca regulatoria
+7ec3cf82010370718e63d72274ef60de,Dólar dispara e fecha no maior patamar em mais de 1 ano,,2026-11-10 08:00:00,media,neutro,outro,curto,"so relata o movimento, sem motivo"
+533c7a1154e3657668326e775d3f5618,"Dólar sobe 1,08% e atinge R$ 5,231 nesta quinta",,2026-10-01 07:00:00,media,neutro,outro,curto,"so relata o movimento, sem motivo"
+9071b71fadb9e6c1fc3fc9990db53cfb,"Cotação do dólar: PTAX registra R$ 4,9892; mercado doméstico fecha o fim de semana com real mais forte",,2026-10-11 07:00:00,media,neutro,outro,curto,"PTAX do dia, sem motivo"
+1c793367f163229d7f7797e15aeae776,"Crise no Paraguai, supermercado novo no Menino Deus, dólar, Ibovespa, mais agenda e pílulas da economia 06.11",,2026-11-06 08:00:00,baixa,neutro,outro,,agenda/variedades
+10d4de40d6c8c8754551a91804b2fef6,Nora Brazilian Real Stablecoin to Indian Rupee Price Today | Live BRS to INR Converter & Exchange Rate,,2026-11-18 02:00:19,baixa,neutro,outro,,ruido: stablecoin 'Brazilian Real'
+667181c32ac26d7677fe00a9fdd6d13b,"Reajuste salarial real médio é de 0,95% no trimestre, diz BC",,2026-11-16 16:41:00,baixa,neutro,outro,,ruido: 'real' = reajuste real de salario
