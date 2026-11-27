@@ -155,14 +155,20 @@ INSERT_A = f"INSERT INTO {TABLE} VALUES ('A', DATE '2026-01-01', 1, '1', 'f', TI
 class SpyConnection:
     """Wraps a DuckDB connection: records SQL and fails on statements starting with `fail_on`."""
 
-    def __init__(self, con, fail_on: str | None = None, error: Exception | None = None) -> None:
+    def __init__(self, con, fail_on: str | tuple[str, ...] | None = None, error: Exception | None = None,
+                 errors: dict[str, Exception] | None = None) -> None:
+        """`errors` maps a statement prefix to its own exception (e.g. distinct COMMIT vs ROLLBACK errors)."""
         self._con = con
         self.fail_on = fail_on
         self.error = error or duckdb.ConnectionException("connection lost")
+        self.errors = errors or {}
         self.sql: list[str] = []
 
     def execute(self, sql, *args, **kwargs):
         self.sql.append(" ".join(sql.split()))
+        for prefix, err in self.errors.items():
+            if self.sql[-1].startswith(prefix):
+                raise err
         if self.fail_on and self.sql[-1].startswith(self.fail_on):
             raise self.error
         return self._con.execute(sql, *args, **kwargs)
@@ -438,3 +444,74 @@ def test_duplicate_sample_lists_repeats_only_and_caps_at_three():
     msg = str(exc.value)
     assert "frame has 4 duplicate key(s)" in msg
     assert msg.count("{'k': ") == 3  # head(3) of the repeats
+
+
+# ---- Phase 3.2 review: _rollback narrows the DEBUG downgrade to TransactionException ---
+
+def test_commit_error_with_non_transaction_rollback_error_logs_at_error(con, caplog):
+    """COMMIT fails, then ROLLBACK fails with something OTHER than TransactionException: ERROR + traceback."""
+    commit_err = duckdb.TransactionException("commit boom")
+    spy = SpyConnection(con, errors={"COMMIT": commit_err, "ROLLBACK": duckdb.ConnectionException("conn gone")})
+
+    with caplog.at_level("DEBUG", logger="ingestion.bronze_upsert"):
+        with pytest.raises(duckdb.TransactionException, match="commit boom") as exc:
+            run_in_transaction(spy, lambda: spy.execute(INSERT_A))
+    assert exc.value is commit_err  # the original COMMIT error, not the ROLLBACK one
+    assert [s.split()[0] for s in spy.sql] == ["BEGIN", "INSERT", "COMMIT", "ROLLBACK"]
+    records = [r for r in caplog.records if r.name == "ingestion.bronze_upsert"]
+    assert [r.levelname for r in records] == ["ERROR"]
+    assert "ROLLBACK failed" in records[0].getMessage()
+    assert records[0].exc_info is not None and records[0].exc_info[0] is duckdb.ConnectionException
+    assert "conn gone" in caplog.text
+    con.execute("ROLLBACK")  # the spy blocked it; clean up the real connection
+    assert table_rows(con) == []
+
+
+def test_commit_error_with_runtime_error_on_rollback_logs_at_error(con, caplog):
+    """Not even a duckdb.Error: still ERROR, original COMMIT error still propagates."""
+    spy = SpyConnection(con, errors={"COMMIT": duckdb.TransactionException("commit boom"),
+                                     "ROLLBACK": RuntimeError("weird")})
+    with caplog.at_level("DEBUG", logger="ingestion.bronze_upsert"):
+        with pytest.raises(duckdb.TransactionException, match="commit boom"):
+            run_in_transaction(spy, lambda: spy.execute(INSERT_A))
+    records = [r for r in caplog.records if r.name == "ingestion.bronze_upsert"]
+    assert [r.levelname for r in records] == ["ERROR"]
+    assert records[0].exc_info[0] is RuntimeError
+    con.execute("ROLLBACK")
+
+
+def test_commit_error_with_transaction_exception_on_rollback_is_debug_with_new_message(con, caplog):
+    """Distinct COMMIT/ROLLBACK errors: only the expected TransactionException on ROLLBACK is downgraded."""
+    commit_err = duckdb.ConstraintException("commit boom")  # COMMIT error type is irrelevant
+    rollback_err = duckdb.TransactionException("no transaction is active")
+    spy = SpyConnection(con, errors={"COMMIT": commit_err, "ROLLBACK": rollback_err})
+
+    with caplog.at_level("DEBUG", logger="ingestion.bronze_upsert"):
+        with pytest.raises(duckdb.ConstraintException) as exc:
+            run_in_transaction(spy, lambda: spy.execute(INSERT_A))
+    assert exc.value is commit_err
+    records = [r for r in caplog.records if r.name == "ingestion.bronze_upsert"]
+    assert [r.levelname for r in records] == ["DEBUG"]
+    assert records[0].getMessage() == (
+        "ROLLBACK after failed COMMIT failed (expected: transaction already ended)"
+    )
+    assert records[0].exc_info[1] is rollback_err
+    assert "ROLLBACK failed;" not in caplog.text
+    con.execute("ROLLBACK")
+    assert table_rows(con) == []
+
+
+def test_fn_error_with_transaction_exception_on_rollback_still_logs_at_error(con, caplog):
+    """TransactionException on ROLLBACK is only expected after a failed COMMIT, not after fn() fails."""
+    spy = SpyConnection(con, errors={"ROLLBACK": duckdb.TransactionException("rb boom")})
+
+    def fn():
+        raise ValueError("fn boom")
+
+    with caplog.at_level("DEBUG", logger="ingestion.bronze_upsert"):
+        with pytest.raises(ValueError, match="fn boom"):
+            run_in_transaction(spy, fn)
+    records = [r for r in caplog.records if r.name == "ingestion.bronze_upsert"]
+    assert [r.levelname for r in records] == ["ERROR"]
+    assert "ROLLBACK failed" in records[0].getMessage()
+    con.execute("ROLLBACK")

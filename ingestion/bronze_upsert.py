@@ -95,11 +95,16 @@ def _rollback(con: duckdb.DuckDBPyConnection, *, after_commit_error: bool) -> No
     """Best-effort ROLLBACK that never raises (the caller re-raises the original error)."""
     try:
         con.execute("ROLLBACK")
-    except Exception:  # never mask the original error
-        if after_commit_error:  # failed COMMIT already ended the transaction: expected, not news
-            logger.debug("ROLLBACK after failed COMMIT did nothing", exc_info=True)
+    except duckdb.TransactionException:
+        # After a failed COMMIT DuckDB has already ended the transaction, so "no transaction
+        # is active" is expected, not news. Any other ROLLBACK failure is still logged loudly.
+        if after_commit_error:
+            logger.debug("ROLLBACK after failed COMMIT failed (expected: transaction already ended)",
+                         exc_info=True)
         else:
             logger.exception("ROLLBACK failed; re-raising the original error")
+    except Exception:  # never mask the original error
+        logger.exception("ROLLBACK failed; re-raising the original error")
 
 
 def upsert_rows(
