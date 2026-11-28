@@ -10,8 +10,8 @@ Este arquivo acompanha o andamento das fases do projeto e é atualizado a cada e
 | 4 | Notícias na camada bronze (Google News RSS e GDELT) | ✅ Concluída | a183fc8 |
 | 5 | dbt: camada silver (tipos, dias úteis do Brasil, corte no Plano Real) e gold (features diárias que só usam informação disponível até o dia) | ✅ Concluída | f7b08de |
 | 6 | LLM (Gemini grátis) classifica as notícias, com uma planilha de respostas corretas para medir a acurácia | ✅ Concluída (6.1 pendente) | 79ba621 |
-| 7 | ML: baseline ingênuo contra LightGBM, testado em janelas sucessivas no tempo | ✅ Concluída | (este commit) |
-| 8 | Previsão diária para 1 e 5 dias úteis, com a explicação do LLM baseada nos dados reais | ✅ Concluída | (este commit) |
+| 7 | ML: baseline ingênuo contra LightGBM, testado em janelas sucessivas no tempo | ✅ Concluída | fe45e8a |
+| 8 | Previsão diária para 1 e 5 dias úteis, com a explicação do LLM baseada nos dados reais | ✅ Concluída | fe45e8a |
 | 9 | GitHub Actions rodando tudo todo dia | ⏳ Pendente | |
 | 10 | Painel Streamlit e README de portfólio | ⏳ Pendente | |
 
