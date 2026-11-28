@@ -60,7 +60,7 @@ Fase 8.1 (revisão; nenhuma bloqueante):
 - Teste `test_dbt_project.py::test_yahoo_partial_bars_dropped_by_build_clock` depende da hora/dia em que roda (falhou num sábado ~21h BRT) — dono: `de`.
 - Parágrafos de README raiz das Fases 7 e 8 ficam para a Fase 10.
 
-Pendências 6.1 e 8.1: resolvidas (este commit). Sobras (não bloqueantes):
+Pendências 6.1 e 8.1: resolvidas (cb5d9e4). Sobras (não bloqueantes):
 - `classify_v2` ainda não avaliado no golden set (padrão continua `classify_v1`).
 - Filtro de ruído: falsos positivos documentados ("Powell sinaliza…", "CDS de 5 anos do Brasil", "Bank CDs").
 - `fallback_names` não consulta `quota_exhausted_today`; template regravado com 0 chamadas em dia de cota estourada; `ROLLBACK` no `except` de `store.save_labels` pode mascarar o erro.
