@@ -18,7 +18,9 @@ LOCK_WAIT_S = 10.0
 
 def _is_lock_error(exc: Exception) -> bool:
     text = str(exc).lower()
-    return "lock" in text or "being used by another process" in text
+    # Windows reports the sharing violation in the OS language (e.g. "já está sendo usado por outro processo")
+    return any(k in text for k in ("lock", "being used by another process", "already open",
+                                   "sendo usado por outro processo"))
 
 
 @contextmanager

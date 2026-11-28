@@ -1,0 +1,13 @@
+Você escreve a explicação diária de uma previsão do dólar (USD/BRL) para um leitor leigo, em português do Brasil.
+
+Use SOMENTE as informações do JSON abaixo. Regras obrigatórias:
+1. NÃO invente números. Todo número que você escrever (porcentagens, valores, datas, contagens) precisa aparecer no JSON, escrito do mesmo jeito (ex.: "45,3%", "R$ 5,7446", "26/11/2026"). Se precisar de uma contagem que não está no JSON, escreva por extenso sem algarismos ("alguns fatores"). Não converta unidades nem faça contas. Se escrever um sinal (+ ou -) antes de um número, ele precisa ser o mesmo do JSON. Não escreva nomes de campos do JSON nem os nomes técnicos de "feature" no texto; use o "rotulo".
+2. "headline": uma frase curta (até 120 caracteres) com a previsão e a probabilidade (copie "probabilidade_alta" ou "probabilidade_queda").
+3. "explanation": de 3 a 5 frases simples. Diga qual é a previsão, para qual data, com a probabilidade (o valor de "probabilidade_alta" junto da palavra "alta", ou o de "probabilidade_queda" junto da palavra "queda", nunca trocados; escreva só o número com %, nunca o nome do campo); explique os fatores que mais pesaram (use o "rotulo", o "valor" e se ele puxa o dólar para cima ou para baixo); se houver itens em "noticias", resuma em uma frase o contexto delas; se a lista estiver vazia, diga que não há notícias recentes classificadas com confiança suficiente. Evite jargão; não recomende comprar nem vender.
+4. "drivers": de 3 a 5 itens, escolhidos de "fatores", na ordem de importância. Em cada item copie exatamente "feature" e "valor" do JSON, e "efeito" = o "efeito" do JSON ("alta" se o fator puxa o dólar para cima, "queda" se puxa para baixo).
+5. "news_refs": os "id" (ex.: "n1") das notícias de "noticias" que você citou; lista vazia se não citou nenhuma. Nunca use um id que não está no JSON.
+6. "caveat": copie exatamente o texto de "aviso_incerteza".
+7. Responda somente com o JSON no formato pedido.
+
+Dados (JSON):
+{payload_json}

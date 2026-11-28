@@ -10,8 +10,8 @@ Este arquivo acompanha o andamento das fases do projeto e é atualizado a cada e
 | 4 | Notícias na camada bronze (Google News RSS e GDELT) | ✅ Concluída | a183fc8 |
 | 5 | dbt: camada silver (tipos, dias úteis do Brasil, corte no Plano Real) e gold (features diárias que só usam informação disponível até o dia) | ✅ Concluída | f7b08de |
 | 6 | LLM (Gemini grátis) classifica as notícias, com uma planilha de respostas corretas para medir a acurácia | ✅ Concluída (6.1 pendente) | 79ba621 |
-| 7 | ML: baseline ingênuo contra LightGBM, testado em janelas sucessivas no tempo | 🔄 Em andamento | |
-| 8 | Previsão diária para 1 e 5 dias úteis, com a explicação do LLM baseada nos dados reais | 🔄 Em andamento | |
+| 7 | ML: baseline ingênuo contra LightGBM, testado em janelas sucessivas no tempo | ✅ Concluída | (este commit) |
+| 8 | Previsão diária para 1 e 5 dias úteis, com a explicação do LLM baseada nos dados reais | ✅ Concluída | (este commit) |
 | 9 | GitHub Actions rodando tudo todo dia | ⏳ Pendente | |
 | 10 | Painel Streamlit e README de portfólio | ⏳ Pendente | |
 
@@ -47,4 +47,16 @@ Fase 5 (limitações conhecidas, ver `dbt/README.md`):
 - DFF/DGS2/DTWEXBGS: `greatest(regra de calendário, 1ª vintage ALFRED estrita)`; antes do ALFRED, só a regra.
 - Auditoria `fred_first_seen` só vale para observações a partir de 2026-11-28.
 - Sugestão: `fred_first_seen.read_file` descarta o fuso sem converter para UTC.
+
+Fase 7 (resultado oficial, gold da Fase 5): LightGBM não bate o random walk. h=1 AUC 0,522 [0,504; 0,540], Δlog loss −0,00089 [−0,00345; +0,00163], DM p 0,761; h=5 significativamente pior (Δ −0,00691). Detalhes em `ml/README.md` e `ml/results/`.
+
+Fase 8.1 (revisão; nenhuma bloqueante):
+- `explain.py:446` `_clauses` separa no ":" e recusa manchetes como "Dólar em queda: 52,5% de chance".
+- Recusa seguida de falha de provedor conta como recusa e nunca é refeita (`explain.py:774`).
+- Datas por extenso ("26 de novembro") são recusadas; acompanhar `attempts_json`.
+- `fx_spread_bps` é o maior fator no h=5 (artefato de microestrutura): tirar do modelo ou dos fatores explicáveis.
+- `_SNAKE_RE` só pega minúsculas.
+- `--provider template` é idempotente; ajustar a descrição no `ml/README_daily.md`.
+- Teste `test_dbt_project.py::test_yahoo_partial_bars_dropped_by_build_clock` depende da hora/dia em que roda (falhou num sábado ~21h BRT) — dono: `de`.
+- Parágrafos de README raiz das Fases 7 e 8 ficam para a Fase 10.
 
