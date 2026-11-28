@@ -207,12 +207,16 @@ class QueryFailures(RuntimeError):
     `failures` maps query -> error for every query that stopped early; `throttled` is the
     subset that stopped only because the API kept throttling (429/5xx/timeouts): transient,
     the next incremental run re-reads it, so callers do not turn it into exit code 1.
+    `results` carries what the run committed before raising (e.g. WindowStats), so a CLI can
+    still print its summary.
     """
 
-    def __init__(self, failures: dict[str, str], throttled: frozenset[str] | set[str] = frozenset()) -> None:
+    def __init__(self, failures: dict[str, str], throttled: frozenset[str] | set[str] = frozenset(),
+                 results: list[Any] | None = None) -> None:
         super().__init__(f"{len(failures)} query(ies) failed: {failures}")
         self.failures = failures
         self.throttled = frozenset(throttled)
+        self.results: list[Any] = list(results or [])
 
     @property
     def real(self) -> dict[str, str]:

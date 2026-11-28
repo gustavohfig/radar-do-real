@@ -117,3 +117,18 @@ def test_series_are_kept_apart(env):
     t = table(con)
     assert t[("DGS10", date(2026, 11, 24))][0] == datetime(2026, 11, 27, 2, 0)
     assert t[("DGS2", date(2026, 11, 24))][0] == datetime(2026, 11, 26, 2, 0)
+
+
+def test_to_naive_utc_converts_aware_timestamps():
+    from datetime import timedelta, timezone
+    brt = timezone(timedelta(hours=-3))
+    assert ffs.to_naive_utc(datetime(2026, 11, 26, 23, 34, tzinfo=brt)) == datetime(2026, 11, 27, 2, 34)
+    assert ffs.to_naive_utc(datetime(2026, 11, 27, 2, 34, tzinfo=timezone.utc)) == datetime(2026, 11, 27, 2, 34)
+    assert ffs.to_naive_utc(datetime(2026, 11, 27, 2, 34)) == datetime(2026, 11, 27, 2, 34)  # naive = UTC
+
+
+def test_non_utc_offset_in_metadata_is_converted(env):
+    con, folder = env
+    write_file(folder, "DFF", "2026-11-26T23:34:00-03:00", [("2026-11-24", "3.88")])
+    ffs.run(con, folder)
+    assert table(con)[("DFF", date(2026, 11, 24))][0] == datetime(2026, 11, 27, 2, 34)

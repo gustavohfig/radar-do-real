@@ -433,13 +433,18 @@ models:
     - not_null
   - name: available_date
     data_type: date
-    description: 1º dia útil BR > release_date.
+    description: max(1º dia útil BR > release_date, first_seen_available_date).
     data_tests:
     - not_null
   - name: first_seen_at
     data_type: timestamp
     description: 'UTC: 1º download do valor pela nossa ingestão (bronze.fred_first_seen); NULL se nunca visto
       com valor ou sem a tabela. Auditado por assert_fred_first_seen_before_available.'
+  - name: first_seen_available_date
+    data_type: date
+    description: 1º dia útil BR > data (BRT) de first_seen_at, só para obs_date >= first_seen_audit_start
+      (NULL antes disso ou se nunca visto). Piso de available_date - o valor só é usado depois que nós o
+      vimos; um download atrasado só deixa o dado mais velho no gold (warn_fred_first_seen_delays mostra).
   data_tests:
   - unique_combination:
       arguments:

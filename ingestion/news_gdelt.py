@@ -15,7 +15,9 @@ What was verified on the API (nov/2026, no key):
   429/5xx/network errors and the 'please limit' text (also with HTTP 200), 15-60 s apart,
   >= 6 s between request starts. A `Deadline` covers the WHOLE call (timelines,
   incremental, backfill and every retry wait; the request timeout is capped by it):
-  `--max-minutes` (default 20) on the CLI, `time_budget()` in run_all. Outcomes:
+  `--max-minutes` (default 20) on the CLI, `time_budget()` in run_all. When timelines and
+  articles share a budget of at least MIN_SPLIT_MINUTES, the timelines may use only
+  (1 - ARTICLES_RESERVE_SHARE) of it, so the article lists always get their part. Outcomes:
   - budget spent (DeadlineReached): the call returns what it committed, warning only;
   - retries exhausted (Throttled): that query stops, listed in QueryFailures.throttled,
     warning only (exit 0); the next run re-reads it from the fetch log;
@@ -76,8 +78,8 @@ from ingestion.bronze_upsert import UpsertCounts, stamp_frame, upsert_frame
 from ingestion.common import (
     BRONZE_DIR,
     DEFAULT_DB_PATH,
-    HttpError,
     HttpResponse,
+    RetriesExhausted,
     RetryPolicy,
     get_with_retry,
     make_session,
@@ -109,6 +111,12 @@ DEFAULT_WINDOW_HOURS = 24
 DEFAULT_BACKFILL_WINDOW_HOURS = 168  # one week per request: few requests per year of history
 MIN_BACKFILL_WINDOW_HOURS = 6        # floor when a truncated backfill window is halved
 DEFAULT_MAX_MINUTES = 20.0           # CLI / run_all budget for the whole GDELT run
+# Share of the budget the timelines must leave to the article lists (they run first and can
+# otherwise burn the whole budget on 429 retries). Only applied when the budget is at least
+# MIN_SPLIT_MINUTES: one request may take a 90 s timeout plus retries, so a split of a tiny
+# budget would starve both steps. Unused time of the timelines still goes to the articles.
+ARTICLES_RESERVE_SHARE = 0.5
+MIN_SPLIT_MINUTES = 6.0
 REQUEST_TIMEOUT_S = 90.0
 DEFAULT_LOOKBACK_HOURS = 24            # incremental re-reads the last day (GDELT indexes with delay)
 DEFAULT_INITIAL_DAYS = 7
@@ -210,6 +218,11 @@ def time_budget(minutes: float | None) -> Iterator[Deadline]:
         _ACTIVE_DEADLINE.reset(token)
 
 
+def active_budget() -> Deadline | None:
+    """The budget opened by an enclosing time_budget() block, if any."""
+    return _ACTIVE_DEADLINE.get()
+
+
 def _resolve_deadline(deadline: Deadline | None, max_minutes: float | None) -> Deadline:
     """Explicit deadline > max_minutes > active time_budget() > unlimited."""
     if deadline is not None:
@@ -243,7 +256,6 @@ def fmt_gdelt(ts: datetime) -> str:
 # get_with_retry is called for ONE attempt: the only retry loop is _get (no nesting), so the
 # worst case per request is POLICY.attempts HTTP calls, and every wait checks the deadline.
 _ONE_SHOT = RetryPolicy(attempts=1, base_delay_s=0.0, max_delay_s=0.0)
-_TRANSIENT_MARK = " failed after 1 attempts: "  # get_with_retry exhaustion message (429/5xx/network)
 
 
 def _get(session: requests.Session, throttle: _Throttle, params: dict[str, str], what: str,
@@ -263,12 +275,8 @@ def _get(session: requests.Session, throttle: _Throttle, params: dict[str, str],
         try:
             resp = get_with_retry(session, BASE_URL, params, policy=_ONE_SHOT, expect_json=False,
                                   timeout_s=min(REQUEST_TIMEOUT_S, max(5.0, deadline.remaining())))
-        except HttpError:
-            raise
-        except RuntimeError as exc:
-            if _TRANSIENT_MARK not in str(exc):
-                raise
-            last = str(exc).split(_TRANSIENT_MARK, 1)[1]
+        except RetriesExhausted as exc:  # 429/5xx/network error on the single attempt
+            last = exc.last_error
         else:
             if not _is_rate_limit_text(resp.text):
                 return resp
@@ -484,9 +492,9 @@ class _Outcome:
             logger.exception("GDELT %s FAILED", what)
             self.failures[key] = f"{type(exc).__name__}: {exc}"
 
-    def raise_if_any(self) -> None:
+    def raise_if_any(self, results: list[Any] | None = None) -> None:
         if self.failures:
-            raise QueryFailures(self.failures, self.throttled)
+            raise QueryFailures(self.failures, self.throttled, results=results)
 
 
 def run(con_or_path: duckdb.DuckDBPyConnection | Path, query_ids: list[str] | None = None,
@@ -497,14 +505,18 @@ def run(con_or_path: duckdb.DuckDBPyConnection | Path, query_ids: list[str] | No
         deadline: Deadline | None = None) -> list[WindowStats]:
     """Incremental pass (newest data) for each query, then an optional backward backfill.
 
-    Incremental: from max fetched window_end - lookback (empty log: last DEFAULT_INITIAL_DAYS
-    days) up to now. Backfill: windows walking backward from the oldest covered window down to
-    `backfill_since`. Each window is its own transaction, so an interrupted run resumes.
+    Incremental: first the holes of the fetch log (`fetch_gaps`: the uncovered older part of a
+    truncated window whose re-read was cut short), then from max fetched window_end - lookback
+    (empty log: last DEFAULT_INITIAL_DAYS days) up to now. A window that hits the 250 cap is
+    re-requested for its uncovered older part right away (`_ingest_covering`). Backfill:
+    windows walking backward from the oldest covered window down to `backfill_since`. Each
+    window is its own transaction, so an interrupted run resumes.
 
     The time budget (`deadline`, else `max_minutes`, else the active time_budget()) covers the
     whole call, retries included; when it runs out the call returns what it committed, with no
     error. A query that keeps failing stops while the others go on; QueryFailures is raised at
-    the end (its `throttled` subset is transient, see QueryFailures.real).
+    the end (its `throttled` subset is transient, see QueryFailures.real) and carries the
+    committed WindowStats in `.results`.
     """
     connect = conn_factory(con_or_path)
     session = make_session()
@@ -519,18 +531,63 @@ def run(con_or_path: duckdb.DuckDBPyConnection | Path, query_ids: list[str] | No
             out.stopped = True
             break
         try:
+            for g_start, g_end in fetch_gaps(connect, qid):
+                logger.info("%s re-reading uncovered part %s..%s of a truncated window", qid, g_start, g_end)
+                _ingest_covering(connect, session, throttle, QUERIES[qid], g_start, g_end, deadline, results)
             _, hi = fetched_range(connect, qid)
             start = (floor_hours(now - timedelta(days=DEFAULT_INITIAL_DAYS), window_hours) if hi is None
                      else floor_hours(hi - timedelta(hours=lookback_hours), window_hours))
             for w_start, w_end in forward_windows(start, now, window_hours):
-                results.append(ingest_window(connect, session, throttle, QUERIES[qid], w_start, w_end, deadline))
+                _ingest_covering(connect, session, throttle, QUERIES[qid], w_start, w_end, deadline, results)
         except Exception as exc:  # isolate the query; reported at the end
             out.record(qid, exc, f"{qid} incremental")
     if backfill_since is not None and not out.stopped:
-        _backfill(connect, session, throttle, [q for q in qids if q not in out.failures], backfill_since,
-                  deadline, backfill_window_hours, results, out)
-    out.raise_if_any()
+        # a query only THROTTLED in the incremental still backfills (429s are random, the deadline bounds the
+        # run); a query with a real error does not
+        _backfill(connect, session, throttle, [q for q in qids if q not in out.failures or q in out.throttled],
+                  backfill_since, deadline, backfill_window_hours, results, out)
+    out.raise_if_any(results)
     return results
+
+
+def fetch_gaps(connect: ConnFactory, query_id: str) -> list[tuple[datetime, datetime]]:
+    """Holes left by truncated windows: (end of everything logged before, covered start of a
+    truncated window), whenever the first is older than the second.
+
+    Such a hole appears when a window hit the 250 cap (the log stores its COVERED start) and
+    the re-read of the older part did not happen (deadline, throttling, a crash, or a run from
+    before `_ingest_covering`). Holes before a non-truncated window are not this function's
+    business (windows are contiguous by construction; the backfill walks below the oldest)."""
+    with connect() as con:
+        ensure_tables(con)
+        rows = con.execute(f"""
+            WITH w AS (
+                SELECT window_start_utc AS s, truncated,
+                       max(window_end_utc) OVER (ORDER BY window_start_utc, window_end_utc
+                                                 ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS prev_end
+                FROM {LOG_TABLE} WHERE source = ? AND query_id = ?)
+            SELECT prev_end, s FROM w WHERE prev_end < s AND truncated ORDER BY prev_end""", [SOURCE, query_id]).fetchall()
+    return [(lo, hi) for lo, hi in rows]
+
+
+def _ingest_covering(connect: ConnFactory, session: requests.Session, throttle: _Throttle, query: GdeltQuery,
+                     start: datetime, end: datetime, deadline: Deadline | None,
+                     results: list[WindowStats]) -> None:
+    """Ingest [start, end] and, while a window hits the 250 cap, re-request its uncovered older
+    part [start, oldest seendate] (same progress rule as the backfill). Every committed window
+    is appended to `results` at once, so a failure midway keeps the summary; the part not
+    re-read stays a hole in the fetch log and `fetch_gaps` picks it up next run."""
+    cur_end = end
+    while True:
+        stats = ingest_window(connect, session, throttle, query, start, cur_end, deadline)
+        results.append(stats)
+        cov = stats.covered_start or start
+        if not stats.truncated or cov <= start:
+            return
+        cur_end = cov if cov < cur_end else cur_end - timedelta(minutes=15)  # always make progress
+        if cur_end <= start:
+            return
+        logger.info("%s window truncated: re-reading %s..%s", query.query_id, start, cur_end)
 
 
 def _backfill(connect: ConnFactory, session: requests.Session, throttle: _Throttle, qids: list[str],
@@ -633,16 +690,19 @@ def ingest_timeline(connect: ConnFactory, session: requests.Session, throttle: _
 
 def run_timelines(con_or_path: duckdb.DuckDBPyConnection | Path, query_ids: list[str] | None = None,
                   since: date | None = None, chunk_days: int = 4000, max_minutes: float | None = None,
-                  deadline: Deadline | None = None) -> list[tuple[str, str, int, UpsertCounts]]:
+                  deadline: Deadline | None = None,
+                  articles_reserve: float = ARTICLES_RESERVE_SHARE) -> list[tuple[str, str, int, UpsertCounts]]:
     """Daily tone/volume per query: from `since` (default: last loaded day - lookback, or
     2017-01-01) to today (UTC), in chunks of `chunk_days` (one request returned all 3570
     daily points from 2017-01-01 to 2026-11-27, so the default is a single chunk).
 
     Same budget and failure rules as run(): the deadline stops the call cleanly, a failing
-    series does not stop the others, QueryFailures (with its throttled subset) at the end."""
+    series does not stop the others, QueryFailures (with its throttled subset and the
+    committed results) at the end. `articles_reserve` is the share of the budget left
+    untouched for the article lists that run next (`timeline_deadline`); 0 = no articles."""
     connect = conn_factory(con_or_path)
     session, throttle = make_session(), _Throttle()
-    deadline = _resolve_deadline(deadline, max_minutes)
+    deadline = timeline_deadline(_resolve_deadline(deadline, max_minutes), articles_reserve)
     today = datetime.now(timezone.utc).date()
     results: list[tuple[str, str, int, UpsertCounts]] = []
     out = _Outcome()
@@ -663,8 +723,20 @@ def run_timelines(con_or_path: duckdb.DuckDBPyConnection | Path, query_ids: list
                     start = end + timedelta(days=1)
             except Exception as exc:
                 out.record(f"{qid}/{mode}", exc, f"timeline {qid} {mode}")
-    out.raise_if_any()
+    out.raise_if_any(results)
     return results
+
+
+def timeline_deadline(shared: Deadline, articles_reserve: float = ARTICLES_RESERVE_SHARE) -> Deadline:
+    """The timelines' own deadline: `shared` minus a reserve for the article lists.
+
+    The reserve is `articles_reserve` x the time left now, applied only when that time is at
+    least MIN_SPLIT_MINUTES (see ARTICLES_RESERVE_SHARE); otherwise, or when unlimited, it is
+    `shared` itself. The articles keep using `shared`, so time the timelines leave goes to them."""
+    left = shared.remaining()
+    if articles_reserve <= 0 or left == float("inf") or left < MIN_SPLIT_MINUTES * 60:
+        return shared
+    return Deadline(left * (1 - min(articles_reserve, 1.0)) / 60)
 
 
 def _timeline_start(connect: ConnFactory, qid: str, mode: str) -> date:
@@ -706,18 +778,23 @@ def main(argv: list[str] | None = None) -> int:
     warnings: list[str] = []
 
     def collect(exc: QueryFailures) -> None:
+        """Split failures into errors (exit 1) and throttling warnings."""
         if exc.real:
             errors.append(str(QueryFailures(exc.real)))
         if exc.throttled:
             warnings.append(f"throttled, re-read next run: {sorted(exc.throttled)}")
 
     if not args.skip_timelines:
+        timelines: list[tuple[str, str, int, UpsertCounts]] = []
         try:
-            for qid, mode, n, c in run_timelines(args.db, deadline=deadline):
-                print(f"timeline query={qid} mode={mode} points={n} inserted={c.inserted} "
-                      f"updated={c.updated} unchanged={c.unchanged}")
+            timelines = run_timelines(args.db, deadline=deadline,
+                                      articles_reserve=0.0 if args.skip_articles else ARTICLES_RESERVE_SHARE)
         except QueryFailures as exc:
             collect(exc)
+            timelines = exc.results  # series committed before the failure: still summarised
+        for qid, mode, n, c in timelines:
+            print(f"timeline query={qid} mode={mode} points={n} inserted={c.inserted} "
+                  f"updated={c.updated} unchanged={c.unchanged}")
     results: list[WindowStats] = []
     if not args.skip_articles:
         try:
@@ -725,6 +802,7 @@ def main(argv: list[str] | None = None) -> int:
                           args.lookback_hours, args.backfill_window_hours, deadline=deadline)
         except QueryFailures as exc:
             collect(exc)
+            results = exc.results
     by_query: dict[str, list[WindowStats]] = {}
     for s in results:
         by_query.setdefault(s.query_id, []).append(s)

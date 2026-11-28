@@ -13,8 +13,12 @@ observation, the EARLIEST such t: bronze.fred_first_seen.first_seen_at is an upp
   JSON folder is not persisted between CI runs, the rows already in the table are kept and only the new
   files add observations.
 * first_seen_at only says something about the publication time when the download happened shortly after the
-  observation. The initial backfill (26/11/2026) saw decades of history at once, so dbt only audits rows with
-  first_seen_at - obs_date <= 30 days ("daqui para frente"); older ones are just recorded.
+  observation. The initial backfill (26/11/2026) saw decades of history at once, so dbt only uses/audits rows
+  with obs_date >= var first_seen_audit_start ("daqui para frente"); older ones are just recorded. For those
+  rows silver.fred floors available_date at the first BR business day after the BRT date of first_seen_at.
+* CI mode (GitHub Actions): data/bronze is NOT persisted, so the folder holds only the files downloaded that
+  day (a missing folder = nothing to scan). That is enough: only new downloads can bring new observations, and
+  the history stays in the table (insert-only).
 
 Usage:
     python -m ingestion.fred_first_seen          # scan data/bronze/fred and insert new observations
@@ -25,7 +29,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import duckdb
@@ -58,11 +62,16 @@ def ensure_table(con: duckdb.DuckDBPyConnection) -> None:
     con.execute(DDL)
 
 
+def to_naive_utc(ts: datetime) -> datetime:
+    """Naive UTC: an aware timestamp is converted to UTC first; a naive one is taken as UTC."""
+    return ts if ts.tzinfo is None else ts.astimezone(timezone.utc).replace(tzinfo=None)
+
+
 def read_file(path: Path) -> list[dict[str, object]]:
     """(series_id, obs_date, first_seen_at, source_file) for every non-missing value in one bronze file."""
     payload = json.loads(path.read_text(encoding="utf-8"))
     meta = payload["metadata"]
-    seen_at = datetime.fromisoformat(meta["ingested_at_utc"]).replace(tzinfo=None)  # naive UTC
+    seen_at = to_naive_utc(datetime.fromisoformat(meta["ingested_at_utc"]))
     src = relative_source(path)
     return [
         {"series_id": meta["series_id"], "obs_date": date.fromisoformat(o["date"]),

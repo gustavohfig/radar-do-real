@@ -74,6 +74,12 @@ def run_in_transaction(con: duckdb.DuckDBPyConnection, fn: Callable[[], T]) -> T
     original exception still propagates (it would otherwise be masked). When the error comes
     from the COMMIT itself, DuckDB has normally already ended the transaction, so the
     best-effort ROLLBACK failing ("no transaction is active") is expected and logged at DEBUG.
+    Only a `duckdb.TransactionException` after a failed COMMIT goes to DEBUG; any other ROLLBACK
+    failure (or a TransactionException after an error in `fn`) is logged with its traceback.
+
+    Known limit: a KeyboardInterrupt/SystemExit raised DURING the ROLLBACK is not caught
+    (`_rollback` catches Exception only, on purpose: Ctrl+C must still stop the process), so it
+    replaces the original exception, which is then only visible as its `__context__`.
     """
     # BEGIN first: as a fresh execute() it also closes any pending result, which DuckDB 2.x
     # requires before con.register() (ResourceInUseException otherwise).

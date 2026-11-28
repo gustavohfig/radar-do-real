@@ -65,6 +65,16 @@ class HttpError(RuntimeError):
         self.status = status
 
 
+class RetriesExhausted(RuntimeError):
+    """Every attempt of get_with_retry hit a transient failure (429/5xx, network error, bad
+    2xx body). `last_error` is the last cause, already free of secrets (status or class name)."""
+
+    def __init__(self, url: str, attempts: int, last_error: str) -> None:
+        super().__init__(f"GET {redact_url(url)} failed after {attempts} attempts: {last_error}")
+        self.attempts = attempts
+        self.last_error = last_error
+
+
 # Sentinel for "body not parsed yet" (None is a valid parsed JSON value).
 _UNPARSED: Any = object()
 
@@ -141,6 +151,7 @@ def get_with_retry(
     deterministic, so it raises HttpError at once instead of burning the whole retry budget.
     An HTTP 204 in `ok_status` has no body by definition: it is returned at once (no JSON
     check, no retry) and its `.json()` is None.
+    When every attempt fails transiently it raises RetriesExhausted (a RuntimeError).
     """
     last_error = "unknown error"
     for attempt in range(1, policy.attempts + 1):
@@ -173,7 +184,7 @@ def get_with_retry(
                 redact_url(url), last_error, attempt, policy.attempts, wait,
             )
             time.sleep(wait)
-    raise RuntimeError(f"GET {redact_url(url)} failed after {policy.attempts} attempts: {last_error}")
+    raise RetriesExhausted(url, policy.attempts, last_error)
 
 
 def _parse_json_body(content_type: str, text: str) -> tuple[Any, str | None]:

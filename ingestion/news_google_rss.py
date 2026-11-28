@@ -345,7 +345,8 @@ def run(con_or_path: duckdb.DuckDBPyConnection | Path, query_ids: list[str] | No
     """Ingest every query, one request per Pacific day in [start, end].
 
     Failures are isolated per query: a query that fails stops (it resumes from its last
-    logged day next run) and the others go on; QueryFailures is raised at the end."""
+    logged day next run) and the others go on; QueryFailures is raised at the end, carrying
+    the committed WindowStats in `.results`."""
     connect = conn_factory(con_or_path)
     with connect() as con:
         ensure_tables(con)
@@ -370,7 +371,7 @@ def run(con_or_path: duckdb.DuckDBPyConnection | Path, query_ids: list[str] | No
             logger.exception("%s FAILED; it resumes from its last logged day next run", qid)
             failures[qid] = f"{type(exc).__name__}: {exc}"
     if failures:
-        raise QueryFailures(failures)
+        raise QueryFailures(failures, results=results)
     return results
 
 
@@ -397,6 +398,7 @@ def main(argv: list[str] | None = None) -> int:
         results = run(args.db, args.queries, args.start, args.end, args.lookback_days)
     except QueryFailures as exc:
         errors.append(str(exc))
+        results = exc.results  # windows committed before the failure: still summarised
     by_query: dict[str, list[WindowStats]] = {}
     for s in results:
         by_query.setdefault(s.query_id, []).append(s)

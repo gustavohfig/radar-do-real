@@ -229,9 +229,12 @@ def test_dbt_build_on_fixture(built_fixture: tuple[Path, Path]) -> None:
 def test_yahoo_partial_bars_dropped_by_build_clock(built_fixture: tuple[Path, Path]) -> None:
     """The bar of the current exchange day and the 1h bar still open are dropped; closed bars are kept."""
     db_path, _ = built_fixture
-    today_local = datetime.now(ZoneInfo(PARTIAL_TZ)).date()
     con = duckdb.connect(str(db_path), read_only=True)
     try:
+        # "today" as the FIXTURE computed it (its newest bar); recomputing it here races with London midnight
+        fixture_today = con.execute(
+            "select max(date) from bronze.yahoo where ticker = ? and date > '2024-01-01'", [PARTIAL_TICKER]
+        ).fetchone()[0]
         daily = {r[0] for r in con.execute(
             "select date from silver.yahoo_daily where ticker = ? and date > '2024-01-01'", [PARTIAL_TICKER]
         ).fetchall()}
@@ -240,8 +243,10 @@ def test_yahoo_partial_bars_dropped_by_build_clock(built_fixture: tuple[Path, Pa
         ).fetchone()[0]
     finally:
         con.close()
-    assert today_local - timedelta(days=3) in daily
-    assert today_local not in daily
+    if datetime.now(ZoneInfo(PARTIAL_TZ)).date() != fixture_today:
+        pytest.skip("London midnight passed between the fixture and the build: 'today' changed")
+    assert fixture_today - timedelta(days=3) in daily
+    assert fixture_today not in daily
     assert n_intraday == 1  # the 3h-old bar stays, the 30-min-old (still open) bar is dropped
 
 

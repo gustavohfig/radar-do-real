@@ -255,3 +255,9 @@ def test_main_returns_1_when_a_series_fails(env, monkeypatch, tmp_path):
     monkeypatch.setattr(ffr, "load_api_key", lambda: SECRET)
     monkeypatch.setattr(ffr, "make_session", lambda: session)
     assert ffr.main(["--series", "DGS10", "--db", str(tmp_path / "t.duckdb")]) == 1
+
+
+def test_series_catalog_covers_every_fred_series_of_silver():
+    """DEXBZUS joined the ALFRED catalog: every FRED series read by silver.fred has first-release dates."""
+    assert set(ffr.SERIES) == {"DCOILBRENTEU", "DGS10", "DGS2", "DFF", "VIXCLS", "DTWEXBGS", "DEXBZUS"}
+    assert len(ffr.SERIES) == len(set(ffr.SERIES))

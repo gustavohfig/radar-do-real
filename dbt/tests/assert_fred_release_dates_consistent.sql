@@ -14,12 +14,17 @@
 --     (5.3: a same-day or earlier vintage is NOT a publication time and is ignored; reviewer v1 and 5.2
 --     accepted the same day). So release_date is never before the rule (acceptance criterion of Phase 5.3);
 --   * release_source = 'alfred' iff the strict vintage is later than the rule;
---   * release_date > obs_date, and available_date = the first BR business day strictly after release_date.
+--   * release_date > obs_date, and available_date = the first BR business day strictly after release_date,
+--     floored (post-Phase 8) by the first BR business day strictly after the BRT date of our own first
+--     download (bronze.fred_first_seen, recomputed here) for observations dated >= first_seen_audit_start.
 with f as (
     select * from {{ ref('fred') }}
 ),
 fr as (
     {{ first_release_select() }}
+),
+fs as (
+    {{ first_seen_select() }}
 ),
 dgs10 as (
     select date, value from {{ source('bronze', 'fred') }} where series_id = 'DGS10'
@@ -68,11 +73,15 @@ expected as (
 checks as (
     select f.series_id, f.obs_date, f.rule_release_date, e.exp_rule, fr.first_release_date, f.release_date,
         f.release_source, f.available_date,
+        case when f.obs_date >= cast('{{ var("first_seen_audit_start") }}' as date)
+             then cast(timezone('America/Sao_Paulo', timezone('UTC', fs.first_seen_at)) as date)
+        end as seen_date_br,
         case when fr.first_release_date > f.obs_date and fr.first_release_date <= f.obs_date + 30
              then fr.first_release_date end as strict_vintage
     from f
     join expected e on e.series_id = f.series_id and e.obs_date = f.obs_date
     left join fr on fr.series_id = f.series_id and fr.obs_date = f.obs_date
+    left join fs on fs.series_id = f.series_id and fs.obs_date = f.obs_date
 ),
 reasons as (
     select c.*,
@@ -86,8 +95,10 @@ reasons as (
                  (case when c.strict_vintage > c.exp_rule then 'alfred' else 'rule' end)
                 then 'release_source inconsistent with rule / vintage'
             when c.release_date <= c.obs_date then 'release not after observation'
-            when c.available_date is distinct from (select min(b.date) from br_bd b where b.date > c.release_date)
-                then 'available_date is not the first BR business day after release'
+            when c.available_date is distinct from greatest(
+                    (select min(b.date) from br_bd b where b.date > c.release_date),
+                    (select min(b.date) from br_bd b where b.date > c.seen_date_br))
+                then 'available_date is not max(1st BR business day after release, after our 1st download)'
         end as reason
     from checks c
 )

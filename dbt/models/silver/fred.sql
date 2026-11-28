@@ -14,10 +14,18 @@
 --   - weekly_h10 (DTWEXBGS, DEXBZUS): Monday after the observation week, Tuesday if that Monday is a US
 --     holiday.
 -- release_source = 'alfred' when the vintage is strictly later than the rule (it set the date), else 'rule'.
--- available_date = first BR business day AFTER release_date (FRED releases land at/after the PTAX).
+-- available_date = first BR business day AFTER release_date (FRED releases land at/after the PTAX), and never
+-- before first_seen_available_date (below).
 -- The gold reads only DFF, DGS2 and DTWEXBGS from here; VIX, Brent and the 10y yield come from Yahoo closes.
 -- first_seen_at: first download of the value by our own ingestion (bronze.fred_first_seen), an independent
--- upper bound of the publication time, audited by assert_fred_first_seen_before_available.
+-- upper bound of the publication time. For observations dated on/after var first_seen_audit_start,
+-- first_seen_available_date = first BR business day strictly after the BRT date of first_seen_at, and
+-- available_date = greatest(first BR business day after release_date, first_seen_available_date): we can only
+-- use a value after WE saw it. If the daily routine misses days after a release (CI incident, cron off), the
+-- value just becomes usable later (an older age in gold), instead of failing every build forever (the
+-- first_seen table is insert-only). warn_fred_first_seen_delays makes those cases visible;
+-- assert_fred_first_seen_before_available keeps guarding the rule. Older observations were first seen by the
+-- 26/11/2026 backfill, decades after publication, so first_seen_at is only recorded for them.
 -- US business days: weekdays that are not US holidays. A US holiday is a weekday where DGS10 is "." OR absent
 -- (bond market closed); this is only known inside the DGS10 history (1962 .. last DGS10 date): outside it every
 -- weekday is assumed to be a business day.
@@ -124,7 +132,22 @@ bd as (
     select date as bd_date from {{ ref('calendar_br') }} where is_business_day
 ),
 first_seen as (
-    {{ first_seen_select() }}
+    select
+        series_id, obs_date, first_seen_at,
+        case when obs_date >= cast('{{ var("first_seen_audit_start") }}' as date)
+             then cast(timezone('America/Sao_Paulo', timezone('UTC', first_seen_at)) as date)
+        end as first_seen_date_br
+    from ({{ first_seen_select() }}) fs0
+),
+first_seen_floor as (
+    select fs.series_id, fs.obs_date, fs.first_seen_at, bdf.bd_date as first_seen_available_date
+    from first_seen fs
+    asof left join bd bdf on bdf.bd_date > fs.first_seen_date_br
+),
+released as (
+    select r.*, bd.bd_date as release_available_date
+    from resolved r
+    asof left join bd on bd.bd_date > r.release_date
 )
 select
     cast(r.series_id as varchar) as series_id,
@@ -136,8 +159,9 @@ select
     cast(r.release_date as date) as release_date,
     cast(r.release_source as varchar) as release_source,
     cast(r.rule_release_date as date) as rule_release_date,
-    cast(bd.bd_date as date) as available_date,
-    cast(fs.first_seen_at as timestamp) as first_seen_at
-from resolved r
-left join first_seen fs on fs.series_id = r.series_id and fs.obs_date = r.obs_date
-asof left join bd on bd.bd_date > r.release_date
+    -- greatest() ignores NULL: outside the audit scope (or never seen) the release rule alone
+    cast(greatest(r.release_available_date, fs.first_seen_available_date) as date) as available_date,
+    cast(fs.first_seen_at as timestamp) as first_seen_at,
+    cast(fs.first_seen_available_date as date) as first_seen_available_date
+from released r
+left join first_seen_floor fs on fs.series_id = r.series_id and fs.obs_date = r.obs_date

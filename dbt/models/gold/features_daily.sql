@@ -194,6 +194,7 @@ joined as (
         case when f.fx_eoy_ok then f.focus_fx_eoy_median end as focus_fx_eoy_median,
         case when f.fx_eoy_ok then ln(f.focus_fx_eoy_median / p.p_clean) end as focus_fx_eoy_gap,
         case when f.fx_month_ok then f.focus_fx_month_median end as focus_fx_month_median,
+        case when f.fx_month_ok then ln(f.focus_fx_month_median / p.p_clean) end as focus_fx_month_gap,
         case when f.fx_month_ok then f.focus_fx_month_reference end as focus_fx_month_reference,
         -- after the last Copom meeting of the year the Focus drops the current-year Selic (it is already
         -- known): fall back to the Selic target in force on D and flag it
@@ -280,6 +281,7 @@ select
     cast(focus_fx_eoy_median as double) as focus_fx_eoy_median,
     cast(focus_fx_eoy_gap as double) as focus_fx_eoy_gap,
     cast(focus_fx_month_median as double) as focus_fx_month_median,
+    cast(focus_fx_month_gap as double) as focus_fx_month_gap,
     cast(focus_fx_month_reference as date) as focus_fx_month_reference,
     cast(focus_selic_eoy_median as double) as focus_selic_eoy_median,
     coalesce(focus_selic_eoy_is_fallback, false) as focus_selic_eoy_is_fallback,

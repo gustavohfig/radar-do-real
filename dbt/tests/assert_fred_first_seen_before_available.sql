@@ -8,6 +8,9 @@
 -- was first seen by the 26/11/2026 backfill, decades after its publication, so first_seen_at says nothing
 -- about it; those rows are only recorded (silver.fred.first_seen_at). Observations never seen with a value
 -- (first_seen_at NULL) are not audited: they are not in bronze either.
+-- Post-Phase 8: silver.fred now FLOORS available_date at this very date (a late download only makes the value
+-- older in gold, see warn_fred_first_seen_delays), so this test can no longer fail "forever" after a missed
+-- run; it stays as the guard that the floor is applied (remove the greatest() in fred.sql and it fails).
 with f as (
     select series_id, obs_date, available_date, first_seen_at,
         cast(timezone('America/Sao_Paulo', timezone('UTC', first_seen_at)) as date) as first_seen_date_br

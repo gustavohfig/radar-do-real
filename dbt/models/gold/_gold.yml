@@ -264,6 +264,10 @@ models:
         arguments:
           min_value: 0.5
           max_value: 20
+  - name: focus_fx_month_gap
+    data_type: double
+    description: log(focus_fx_month_median / PTAX_D). Pedido do ML (Fase 7); o nível focus_fx_month_median é
+      excluído das features (não estacionário), o gap não.
   - name: focus_fx_month_reference
     data_type: date
     description: Mês de referência dessa mediana.

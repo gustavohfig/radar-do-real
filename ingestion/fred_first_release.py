@@ -66,7 +66,7 @@ LATEST_REALTIME = "9999-12-31"
 DEFAULT_LOOKBACK_DAYS = 30
 REQUEST_PAUSE_S = 0.6  # FRED allows 120 requests/minute
 
-SERIES: tuple[str, ...] = ("DCOILBRENTEU", "DGS10", "DGS2", "DFF", "VIXCLS", "DTWEXBGS")
+SERIES: tuple[str, ...] = ("DCOILBRENTEU", "DGS10", "DGS2", "DFF", "VIXCLS", "DTWEXBGS", "DEXBZUS")
 
 TABLE = "bronze.fred_first_release"
 KEY_COLS = ["series_id", "obs_date"]

@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import logging
 import time
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from typing import Callable
 
@@ -83,12 +84,26 @@ def run_sgs(con: duckdb.DuckDBPyConnection) -> None:
         raise SgsSeriesFailed(f"SGS series failed: {failed} (of {list(SGS_SERIES)})")
 
 
-GDELT_MAX_MINUTES = news_gdelt.DEFAULT_MAX_MINUTES  # set by main() from --gdelt-max-minutes
+def _budget_minutes(minutes: float | None) -> float | None:
+    """CLI convention: 0 or a negative value = unlimited (None)."""
+    return minutes if minutes and minutes > 0 else None
 
 
-def run_gdelt(con: duckdb.DuckDBPyConnection) -> None:
+def gdelt_budget(minutes: float | None) -> AbstractContextManager[object]:
+    """The wall-clock budget main() opens around the news_gdelt source (--gdelt-max-minutes).
+
+    It is news_gdelt's own scoped budget (a ContextVar reset when the block ends), so no
+    module state of run_all changes and the sources keep the `(con)` signature."""
+    return news_gdelt.time_budget(_budget_minutes(minutes))
+
+
+def run_gdelt(con: duckdb.DuckDBPyConnection, max_minutes: float | None = None) -> None:
     """GDELT daily tone/volume timelines, then incremental article lists, under ONE budget.
 
+    Budget: `max_minutes` when given (0 = unlimited); else the budget already open by the
+    caller (main() wraps this source in `gdelt_budget(--gdelt-max-minutes)`); else
+    news_gdelt.DEFAULT_MAX_MINUTES. Inside it, the timelines leave
+    news_gdelt.ARTICLES_RESERVE_SHARE of the budget to the articles (news_gdelt.timeline_deadline).
     Both steps always run (the second one stops at once if the budget is already spent).
     Failures are isolated per query inside news_gdelt (what worked is committed). Throttling
     (QueryFailures.throttled) and a spent budget are logged as warnings only; real errors
@@ -96,7 +111,13 @@ def run_gdelt(con: duckdb.DuckDBPyConnection) -> None:
     as failed.
     """
     errors: list[str] = []
-    with news_gdelt.time_budget(GDELT_MAX_MINUTES if GDELT_MAX_MINUTES and GDELT_MAX_MINUTES > 0 else None):
+    if max_minutes is not None:
+        budget: AbstractContextManager[object] = gdelt_budget(max_minutes)
+    elif news_gdelt.active_budget() is not None:
+        budget = nullcontext()  # keep the caller's budget
+    else:
+        budget = gdelt_budget(news_gdelt.DEFAULT_MAX_MINUTES)
+    with budget:
         for name, step in (("timelines", lambda: news_gdelt.run_timelines(con)),
                            ("articles", lambda: news_gdelt.run(con))):
             try:
@@ -137,14 +158,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--log-level", default="INFO")
     args = p.parse_args(argv)
     setup_logging(args.log_level)
-    global GDELT_MAX_MINUTES
-    GDELT_MAX_MINUTES = args.gdelt_max_minutes
     failed: list[str] = []
     with connect_db(args.db) as con:
         for name in args.only:
             t0 = time.monotonic()
+            # the GDELT budget starts when its source starts (not at the start of run_all)
+            budget = gdelt_budget(args.gdelt_max_minutes) if name == "news_gdelt" else nullcontext()
             try:
-                SOURCES[name](con)
+                with budget:
+                    SOURCES[name](con)
                 logger.info("source %s ok in %.0fs", name, time.monotonic() - t0)
             except Exception:  # keep going; report at the end
                 logger.exception("source %s FAILED after %.0fs", name, time.monotonic() - t0)
