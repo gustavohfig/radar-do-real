@@ -91,6 +91,7 @@ FEATURE_LABELS: dict[str, tuple[str, str]] = {
     "ewz_ret_1d": ("Variação das ações brasileiras em Nova York (EWZ) no último pregão", "ret_pct"),
     "ewz_ret_5d": ("Variação das ações brasileiras em Nova York (EWZ) em 5 pregões", "ret_pct"),
     "focus_fx_eoy_gap": ("Distância entre o dólar previsto pelo Focus para o fim do ano e o dólar atual", "ret_pct"),
+    "focus_fx_month_gap": ("Distância entre o dólar previsto pelo Focus para o fim do mês e o dólar atual", "ret_pct"),
     "focus_selic_eoy_median": ("Selic esperada para o fim do ano (Focus)", "pct_aa"),
     "focus_ipca_eoy_median": ("Inflação esperada para o ano (Focus)", "pct"),
     "real_rate_exante": ("Juro real esperado (Selic menos a inflação esperada)", "pct_aa"),
@@ -290,6 +291,11 @@ def explanation_json_schema() -> dict[str, Any]:
 
 # --------------------------------------------------------------------------- grounding
 _DATE_RE = re.compile(r"\b(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\b")
+MONTHS_PT = {"janeiro": 1, "fevereiro": 2, "março": 3, "marco": 3, "abril": 4, "maio": 5, "junho": 6, "julho": 7,
+             "agosto": 8, "setembro": 9, "outubro": 10, "novembro": 11, "dezembro": 12}
+# "26 de novembro", "1º de dezembro", "26 de novembro de 2026": a date written out; the year only counts as part of it
+_LONG_DATE_RE = re.compile(r"\b(\d{1,2})(?:º|°|o)?\s+de\s+(" + "|".join(MONTHS_PT) + r")(?:\s+de\s+(\d{4}))?\b",
+                           re.IGNORECASE)
 # optional explicit sign (+, -, U+2212) right before the digits; a number never starts inside a word
 _NUM_RE = re.compile(r"(?<![\w.,])([+\-\u2212]?)(\d+(?:[.,]\d+)*)")
 # technical names and short ids cited in the text ("fx_dist_ma63", "n1"): their digits are not numbers
@@ -335,8 +341,24 @@ def _walk_strings(node: Any, key: str | None = None) -> Iterable[str]:
 
 
 def _signed_tokens(text: str) -> list[tuple[str, str]]:
-    """(sign, digits) of every number in `text`, after removing dates, technical names and short ids."""
-    return _NUM_RE.findall(_TECH_RE.sub(" ", _DATE_RE.sub(" ", text)))
+    """(sign, digits) of every number in `text`, after removing dates (numeric and written out), technical names
+    and short ids."""
+    return _NUM_RE.findall(_TECH_RE.sub(" ", _DATE_RE.sub(" ", _LONG_DATE_RE.sub(" ", text))))
+
+
+def _dates_in(text: str) -> list[tuple[str, int, int, int | None]]:
+    """(matched text, day, month, year or None) of every date in `text`: dd/mm[/aa[aa]] and "26 de novembro [de
+    2026]". A 2-digit year is read as 20xx."""
+    out: list[tuple[str, int, int, int | None]] = []
+    for m in _LONG_DATE_RE.finditer(text):
+        out.append((m.group(0), int(m.group(1)), MONTHS_PT[m.group(2).lower()],
+                    int(m.group(3)) if m.group(3) else None))
+    for m in _DATE_RE.finditer(_LONG_DATE_RE.sub(" ", text)):
+        yr = int(m.group(3)) if m.group(3) else None
+        if yr is not None and yr < 100:
+            yr += 2000
+        out.append((m.group(0), int(m.group(1)), int(m.group(2)), yr))
+    return out
 
 
 def payload_facts(payload: dict) -> tuple[set[tuple[Decimal, int]], set[tuple[int, int, int | None]]]:
@@ -347,9 +369,7 @@ def payload_facts(payload: dict) -> tuple[set[tuple[Decimal, int]], set[tuple[in
     nums: set[tuple[Decimal, int]] = set()
     dates: set[tuple[int, int, int | None]] = set()
     for s in _walk_strings(payload):
-        for m in _DATE_RE.finditer(s):
-            d, mo, y = int(m.group(1)), int(m.group(2)), m.group(3)
-            yr = int(y) if y else None
+        for _, d, mo, yr in _dates_in(s):
             dates |= {(d, mo, yr), (d, mo, None)}
         for sign, tok in _signed_tokens(s):
             nums.update((-v if sign in _MINUS else v, dv) for v, dv in _interpretations(tok))
@@ -377,13 +397,9 @@ def ungrounded_numbers(text: str, payload: dict,
     """Numbers and dates cited in `text` that do not exist in the payload."""
     nums, dates = facts or payload_facts(payload)
     bad: list[str] = []
-    for m in _DATE_RE.finditer(text):
-        d, mo, y = int(m.group(1)), int(m.group(2)), m.group(3)
-        yr = int(y) if y else None
-        if yr is not None and yr < 100:
-            yr += 2000
+    for raw, d, mo, yr in _dates_in(text):  # "26/11", "26/11/2026", "26 de novembro (de 2026)"
         if (d, mo, yr) not in dates:
-            bad.append(m.group(0))
+            bad.append(raw)
     for sign, tok in _signed_tokens(text):
         neg = sign in _MINUS
         if not any(_matches(-c if neg else c, d, nums, signed=bool(sign)) for c, d in _interpretations(tok)):
@@ -436,7 +452,7 @@ def validate_explanation(out: ExplanationOut, payload: dict) -> list[str]:
     return errors
 
 
-_SNAKE_RE = re.compile(r"\b[a-z]+(?:_[a-z0-9]+)+\b")  # "probabilidade_queda", "fx_ret_1d"
+_SNAKE_RE = re.compile(r"\b[A-Za-z]+(?:_[A-Za-z0-9]+)+\b")  # "probabilidade_queda", "fx_ret_1d", "FX_RET_1D"
 
 
 _UP_RE = re.compile(r"\b(alta|altas|subir|suba|subida|sobe|para cima)\b", re.IGNORECASE)
@@ -444,9 +460,12 @@ _DOWN_RE = re.compile(r"\b(queda|quedas|cair|caia|cai|recuo|recuar|baixa|para ba
 
 
 def _clauses(text: str) -> list[tuple[int, int]]:
-    """(start, end) of each sentence/clause; separators inside numbers (5,74 / 5.74) do not split."""
+    """(start, end) of each sentence/clause; separators inside numbers (5,74 / 5.74) do not split.
+
+    ':' does not split either: in "Dólar em queda: 52,5% de chance" the colon introduces the number of the same
+    statement, so the direction word before it belongs to the probability after it."""
     spans, start = [], 0
-    for m in re.finditer(r"[.!?;:](?=\s|$)", text):
+    for m in re.finditer(r"[.!?;](?=\s|$)", text):
         spans.append((start, m.end()))
         start = m.end()
     if start < len(text):
@@ -636,6 +655,8 @@ class Explainer:
         """One logical request (budget, run cap, RPM limiter, retries on 429/5xx)."""
         p = slot.provider
         p.check_available()
+        if self.call_log.quota_exhausted_today(p.name):
+            raise QuotaExhausted("daily quota already exhausted earlier today (Pacific day); not calling again")
         for attempt in range(1, self.max_attempts + 1):
             if self.calls_made >= self.max_calls:
                 raise BudgetExhausted(f"run cap of {self.max_calls} LLM requests reached")
@@ -758,7 +779,8 @@ def stored_explanation_state(db_path: Path, as_of: date, horizon: int, prompt_ve
     """(payload_sha, retry_llm) of the stored explanation. `retry_llm` is True when the stored text is a template
     that came from a provider problem (quota, budget, unavailable, network) and not from two rejected answers:
     the next run with the same payload must try the LLM again instead of keeping the template forever. It is also
-    True when `prompt_sha` is given and differs from the stored one (the prompt text changed)."""
+    True when `prompt_sha` is given and differs from the stored one (the prompt text changed). Only the LAST
+    attempt decides: a rejection followed by a provider failure is retried too."""
     if not db_path.exists():
         return None, False
     with duckdb_connect(db_path, read_only=True) as con:
@@ -770,7 +792,10 @@ def stored_explanation_state(db_path: Path, as_of: date, horizon: int, prompt_ve
     if not rows:
         return None, False
     sha, fallback, attempts, stored_prompt_sha = rows[0]
-    rejected = any("errors" in a for a in json.loads(attempts or "[]"))
+    tried = json.loads(attempts or "[]")
+    # The template is kept only when the LLM had its full chance: the LAST attempt was a rejected answer. If it was
+    # a provider failure (e.g. round 1 rejected, round 2 hit the quota), the second round never happened: retry.
+    rejected = bool(tried) and "errors" in tried[-1]
     prompt_changed = prompt_sha is not None and prompt_sha != stored_prompt_sha
     return sha, (bool(fallback) and not rejected) or prompt_changed
 

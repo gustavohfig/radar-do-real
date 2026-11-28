@@ -132,11 +132,12 @@ def test_load_from_jsonl_since_naive(tmp_path):
     assert [i.news_id for i in load_from_jsonl(p, 10, since=date(2026, 11, 20))] == ["new"]
 
 
-@pytest.mark.xfail(strict=True, raises=TypeError,
-                   reason="BUG news_source.py:70: tz-aware published_at_utc compared with naive datetime")
 def test_load_from_jsonl_since_with_timezone(tmp_path):
-    p = _jsonl(tmp_path, [{"id": "new", "title": "T", "published_at_utc": "2026-11-26T10:00:00Z"}])
-    assert [i.news_id for i in load_from_jsonl(p, 10, since=date(2026, 11, 20))] == ["new"]
+    p = _jsonl(tmp_path, [{"id": "new", "title": "T", "published_at_utc": "2026-11-26T10:00:00Z"},
+                          {"id": "edge", "title": "T", "published_at_utc": "2026-11-19T23:30:00-03:00"},  # 20/11 02:30Z
+                          {"id": "old", "title": "T", "published_at_utc": "2026-11-20T01:00:00+03:00"},   # 19/11 22:00Z
+                          {"id": 123, "title": "T", "published_at_utc": "2026-11-26T10:00:00"}])
+    assert [i.news_id for i in load_from_jsonl(p, 10, since=date(2026, 11, 20))] == ["new", "edge", "123"]
 
 
 # ------------------------------------------------------------------ db lock retry
@@ -211,7 +212,7 @@ def test_cli_dry_run_makes_no_call_and_no_write(cli_env, capsys):
     with duckdb.connect(str(cli_env / "radar.duckdb"), read_only=True) as con:
         assert con.execute("select count(*) from information_schema.schemata where schema_name='enrichment'"
                            ).fetchone() == (0,)
-    assert _cache_rows(cli_env) == [0, 0]
+    assert not (cli_env / "cache" / "llm_cache.sqlite").exists()   # dry-run never creates the SQLite cache
 
 
 def test_cli_dry_run_with_input_does_not_create_the_db(cli_env, capsys):

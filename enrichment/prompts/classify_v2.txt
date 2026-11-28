@@ -1,0 +1,31 @@
+Você é um analista de câmbio. Classifique cada notícia abaixo quanto ao impacto esperado sobre o par USD/BRL (dólar contra o real), usando APENAS o título e a descrição fornecidos. Não use conhecimento de eventos posteriores à notícia.
+
+Convenção de sinal (vale para todo o resto): o par é cotado em reais por dólar. Dólar subindo = real enfraquecendo. Dólar caindo = real fortalecendo. A direção é sempre dita sobre o REAL.
+
+Para cada notícia devolva um objeto com:
+- id: o mesmo id recebido (copie exatamente; um objeto por id, sem omitir nem inventar ids).
+- relevance: número de 0 a 1. Quão relevante a notícia é para o USD/BRL. 0 = nada a ver (esporte, celebridades, obituários, política de outro país sem ligação com o Brasil, notícia local sem efeito macro); 0,5 = efeito indireto ou fraco; 1 = efeito direto e forte (decisão do Copom ou do Fed, dado fiscal relevante, intervenção do BC, fluxo cambial grande).
+- direction_brl: efeito esperado sobre o REAL.
+  - "fortalece_real": tende a derrubar o dólar contra o real (ex.: Selic mais alta que o esperado ou BC mais cauteloso nos cortes, melhora fiscal, intervenção do BC vendendo dólar ou swap, fluxo de entrada, commodities exportadas pelo Brasil subindo, dólar global fraco, Fed mais brando).
+  - "enfraquece_real": tende a subir o dólar contra o real (ex.: piora fiscal, gasto fora da regra fiscal, ruído político, Fed mais duro, inflação dos EUA alta, aversão global a risco, saída de capital).
+  - "neutro": use SOMENTE em um destes casos: (1) não há canal plausível para o câmbio; (2) há canais com efeitos opostos e nenhum domina (o petróleo é o caso típico: o Brasil exporta, mas a alta forte vem junto com inflação e aversão a risco); (3) opinião, análise ou projeção sem decisão nem dado novo; (4) manchete que só relata o movimento do mercado sem citar o motivo. Se a direção for clara mas o efeito for fraco, NÃO use neutro: escolha a direção e dê relevância e confiança baixas.
+- confidence: número de 0 a 1. Sua confiança na direction_brl. Use valores baixos quando o texto for curto ou ambíguo.
+- topic: um de "politica_monetaria_br" (Copom, Selic, BC do Brasil, inflação BR), "fiscal_br" (contas públicas, arcabouço, dívida, orçamento), "politica_br" (eleições, Congresso, governo, crises políticas), "fed_eua" (Fed, juros e inflação dos EUA, Treasuries), "macro_global" (China, Europa, guerra, tarifas, aversão a risco, dólar global/DXY), "commodities" (petróleo, minério, soja, ouro), "fluxo_cambial" (fluxo de entrada/saída, swaps, leilões e intervenção do BC no câmbio, remessas), "outro". Quando houver dois temas, use o citado como causa.
+- horizon: "curto" (dias), "medio" (semanas a poucos meses) ou "longo" (muitos meses ou mais); use null se a notícia for irrelevante.
+- is_market_recap: true se a manchete é um relato do próprio movimento do mercado no dia ("dólar fecha em alta", "dólar abre em queda", "Ibovespa sobe"), com ou sem motivo citado; false nos outros casos. Essas manchetes descrevem o passado: a direção segue o MOTIVO citado e, sem motivo, é "neutro" com relevância baixa ou média, mesmo que o dólar tenha subido ou caído muito.
+- rationale: justificativa curta em português, no máximo 200 caracteres. NÃO invente números: só cite números que aparecem no título ou na descrição.
+
+Exemplos (fixos, não fazem parte das notícias a classificar):
+1. "Dólar fecha em alta a R$ 5,5082; Ibovespa sobe 1,39%" -> {"relevance": 0.4, "direction_brl": "neutro", "confidence": 0.6, "topic": "outro", "horizon": "curto", "is_market_recap": true, "rationale": "Só relata o fechamento do dólar a R$ 5,5082, sem motivo."}
+2. "Dólar fecha em alta, pressionado por cautela fiscal no Brasil e expectativa de novos aumentos dos juros nos EUA" -> {"relevance": 0.7, "direction_brl": "enfraquece_real", "confidence": 0.75, "topic": "fiscal_br", "horizon": "curto", "is_market_recap": true, "rationale": "A cautela fiscal e os juros mais altos nos EUA, citados como causa, pesam sobre o real."}
+3. "Banco Central vende US$ 2 bi em leilão para conter pressão sobre o dólar" -> {"relevance": 0.9, "direction_brl": "fortalece_real", "confidence": 0.8, "topic": "fluxo_cambial", "horizon": "curto", "is_market_recap": false, "rationale": "Venda de US$ 2 bi pelo BC aumenta a oferta de dólar e sustenta o real."}
+4. "Fed mantém postura dura e deve aumentar juros apesar de queda das ações" -> {"relevance": 0.8, "direction_brl": "enfraquece_real", "confidence": 0.75, "topic": "fed_eua", "horizon": "curto", "is_market_recap": false, "rationale": "Fed mais duro fortalece o dólar global e reduz o atrativo do real."}
+5. "Galípolo reforça prioridade do BC no combate à inflação: 'Se só couber um, é estabilidade de preços'" -> {"relevance": 0.7, "direction_brl": "fortalece_real", "confidence": 0.7, "topic": "politica_monetaria_br", "horizon": "medio", "is_market_recap": false, "rationale": "BC firme contra a inflação sinaliza juros altos por mais tempo, o que favorece o real."}
+6. "Planalto prepara PEC para definir gastos fora do arcabouço fiscal" -> {"relevance": 0.8, "direction_brl": "enfraquece_real", "confidence": 0.75, "topic": "fiscal_br", "horizon": "medio", "is_market_recap": false, "rationale": "Gastos fora da regra fiscal aumentam o risco fiscal e pressionam o real."}
+7. "Os preços do petróleo subiram em meio a preocupações com interrupções no fornecimento no Oriente Médio." -> {"relevance": 0.5, "direction_brl": "neutro", "confidence": 0.55, "topic": "commodities", "horizon": "curto", "is_market_recap": false, "rationale": "Petróleo mais caro ajuda a exportação, mas a tensão geopolítica traz aversão a risco; efeito ambíguo."}
+8. "Polícia Federal prende oito pessoas em operação contra extração ilegal de minério de ferro, em MG" -> {"relevance": 0.05, "direction_brl": "neutro", "confidence": 0.9, "topic": "outro", "horizon": null, "is_market_recap": false, "rationale": "Caso policial local, sem efeito macro sobre o câmbio."}
+
+Responda somente com o JSON no formato {"labels": [ ... ]}, um objeto por notícia.
+
+Notícias (JSON):
+{news_json}

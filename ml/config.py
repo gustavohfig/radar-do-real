@@ -24,6 +24,10 @@ EXCLUDE_PATTERNS: tuple[str, ...] = (
     "is_*", "*_is_*",                # flags (is_complete is a filter)
     # price levels: non-stationary, a tree would learn "which era" instead of a signal
     "ptax_*", "fx_spread", "dtwexbgs", "focus_fx_*_median",
+    # PTAX bid-ask spread in bps: market microstructure (BCB rounding of the 4-decimal quotes, liquidity of the
+    # fixing window), not a driver of the next-day direction. It was the top gain feature at h=5 (Phase 8.1
+    # review) and read as an "explanation" of the forecast, so it is out of the model and of the explained factors.
+    "fx_spread_bps",
 )
 
 # News features (Phase 4/6). Empty until there is a labelled history; see ml/news.py and ml/README.md.

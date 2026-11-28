@@ -41,6 +41,9 @@ class NewsClassification(BaseModel):
     topic: Topic
     horizon: Horizon | None = None
     rationale: str = Field(min_length=1, max_length=RATIONALE_MAX)
+    # prompt v2+: the headline only reports the move of the dollar/market ("dólar fecha em alta") without a cause.
+    # Optional so classify_v1 answers and cached labels (without the field) stay valid.
+    is_market_recap: bool | None = None
 
     @field_validator("rationale", mode="before")
     @classmethod
@@ -83,14 +86,25 @@ def _inline_refs(schema: dict[str, Any]) -> dict[str, Any]:
     return walk(schema)
 
 
-def batch_json_schema() -> dict[str, Any]:
+OPTIONAL_FIELDS = ("is_market_recap",)  # asked only by the prompts that mention them
+
+
+def batch_json_schema(fields: tuple[str, ...] = ()) -> dict[str, Any]:
     """JSON schema of BatchOut with refs inlined (for response_json_schema / Ollama `format`).
 
     `id` is moved to the first property: models emit keys in schema order, and writing the id
-    first anchors each object to the right article.
+    first anchors each object to the right article. Optional fields (OPTIONAL_FIELDS) are left out unless listed
+    in `fields`, so the request of a prompt that does not ask for them stays the same; a listed one is required.
     """
     schema = _inline_refs(BatchOut.model_json_schema())
     item = schema["properties"]["labels"]["items"]
     props = item["properties"]
-    item["properties"] = {"id": props["id"], **{k: v for k, v in props.items() if k != "id"}}
+    drop = [f for f in OPTIONAL_FIELDS if f not in fields]
+    item["properties"] = {"id": props["id"], **{k: v for k, v in props.items() if k != "id" and k not in drop}}
+    req = [r for r in item.get("required", []) if r not in drop]
+    for f in fields:
+        if f in item["properties"] and f not in req:
+            req.append(f)
+            item["properties"][f] = {"type": "boolean"}
+    item["required"] = req
     return schema

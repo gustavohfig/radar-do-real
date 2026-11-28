@@ -12,7 +12,9 @@ dados: o LLM só recebe os números do payload e a resposta passa por uma valida
 .venv/Scripts/python.exe -m ml.daily --dry-run              # calcula e mostra o payload; não grava nada e não chama o LLM
 .venv/Scripts/python.exe -m ml.daily --no-explain           # só previsões e desfechos
 .venv/Scripts/python.exe -m ml.daily --date 2026-11-18      # como se fosse 18/11 (usa só o gold até essa data)
-.venv/Scripts/python.exe -m ml.daily --provider template    # explicação determinística, sem LLM
+.venv/Scripts/python.exe -m ml.daily --provider template    # sem LLM: gera o template só se não houver explicação
+                                                            # gravada com o mesmo payload (idempotente; não troca
+                                                            # uma explicação do LLM já gravada)
 .venv/Scripts/python.exe -m ml.daily --max-llm-calls 2      # teto de requisições ao LLM nesta execução (padrão 4)
 ```
 
@@ -43,9 +45,15 @@ dados: o LLM só recebe os números do payload e a resposta passa por uma valida
   VIX passarem à data real de divulgação do FRED), muda a versão e entra uma linha nova; a antiga fica no histórico.
 - **Idempotência**: rodar de novo com o mesmo gold não insere nada (mesma chave), não resolve nada de novo e não chama
   o LLM (a explicação gravada tem o mesmo `payload_sha`). Se o payload mudar, a explicação daquela chave é regravada
-  (`INSERT OR REPLACE`). Exceção: se a explicação gravada é um template que saiu por problema do provedor (cota,
-  orçamento, sem chave, rede) e não por respostas rejeitadas, a próxima execução tenta o LLM de novo. Assim o template
-  não fica "grudado" no dia.
+  (`INSERT OR REPLACE`). Exceção: se a explicação gravada é um template cuja **última** tentativa falhou por problema
+  do provedor (cota, orçamento, teto da execução, sem chave, rede), a próxima execução tenta o LLM de novo, mesmo que
+  uma resposta anterior tenha sido rejeitada (ex.: 1ª resposta rejeitada e 2ª tentativa sem cota). Só fica o template
+  quando a última tentativa foi uma resposta rejeitada. Assim o template não fica "grudado" no dia.
+- `--provider template` não chama o LLM e é idempotente como o resto: se já existe uma explicação gravada com o mesmo
+  payload (template ou do LLM), ela fica como está e nada é gravado; o template só é gerado e gravado quando não há
+  explicação para a chave ou o payload mudou.
+- **Cota diária**: depois de um 429 de cota diária (`error:quota_exhausted` no `call_log`), o provedor não é chamado
+  de novo no mesmo dia do Pacífico, nem na classificação nem na explicação; no dia seguinte volta ao normal.
 - `--dry-run` não grava no DuckDB, não chama o LLM e não cria o SQLite do cache.
 
 ## Regras de ancoragem (grounding)
@@ -62,16 +70,20 @@ A resposta precisa passar pelo schema Pydantic (`headline`, `explanation`, `driv
    vírgula ou ponto e arredondamento para menos casas (2,37 → 2,4), mas nunca para inteiro (2,37 → 2 é rejeitado).
    Com sinal explícito no texto (`+`, `-`, `−`), o sinal precisa ser o do payload ("+2,37%" não passa se o payload
    diz "-2,37%"); sem sinal, compara-se o valor absoluto ("queda de 2,37%").
-   Datas (`dd/mm` ou `dd/mm/aaaa`) precisam bater com uma data do payload. O dia, o mês e o ano de uma data **não**
-   viram números válidos (o 02/01/2012 do aviso não pode validar um "2%").
+   Datas (`dd/mm`, `dd/mm/aaaa` ou por extenso, "26 de novembro" e "26 de novembro de 2026") precisam bater com uma
+   data do payload. O dia, o mês e o ano de uma data **não** viram números válidos (o 02/01/2012 do aviso não pode
+   validar um "2%"), e o ano só vale como parte de uma data: "em 2026" sozinho é rejeitado.
    Algarismos de ids e nomes técnicos não contam como fato, nem no payload nem no texto ("fx_dist_ma63", "n1").
 2. Cada driver precisa ser um fator do payload (nome técnico ou rótulo), com o `valor` copiado exatamente e o mesmo
    `efeito`; no mínimo 3, sem repetição.
 3. Todo `news_refs` precisa ser um id do payload, sem repetição.
 4. A probabilidade precisa aparecer na manchete ou no texto, e do lado certo: na mesma frase, a palavra de direção
    mais próxima da probabilidade de alta tem de ser de alta ("alta", "subir", "para cima"...) e a da probabilidade de
-   queda, de queda ("queda", "cair", "para baixo"...). A manchete e o texto são verificados separadamente.
-5. O `caveat` é sempre o texto fixo do código. Se o LLM parafrasear, o texto fixo substitui o dele.
+   queda, de queda ("queda", "cair", "para baixo"...). A manchete e o texto são verificados separadamente. As frases
+   são separadas por `.`, `!`, `?` e `;`; o `:` não separa ("Dólar em queda: 52,5% de chance" passa).
+5. Nomes técnicos ou de campos do JSON (`probabilidade_queda`, `fx_ret_1d`, `FX_RET_1D`) não podem aparecer na
+   manchete nem no texto.
+6. O `caveat` é sempre o texto fixo do código. Se o LLM parafrasear, o texto fixo substitui o dele.
 
 Se a validação falhar, há **uma** nova tentativa com a lista de erros no prompt. Se falhar de novo, ou se o provedor
 não puder ser usado (sem chave, cota, orçamento ou teto da execução), sai a **explicação template**, determinística e
@@ -106,7 +118,9 @@ disponíveis em 30/11, então a previsão de 26/11 sai sem notícias, como deve 
 1. Ingestão (`python -m ingestion.run_all`): bronze de preços, macro e notícias.
 2. `dbt build --target prod` (silver e gold). A previsão só faz sentido com o gold do dia já reconstruído.
 3. Classificação das notícias novas (`python -m enrichment.classify_news --since <D-3>`): os rótulos alimentam as
-   explicações dos dias seguintes.
+   explicações dos dias seguintes. Saída **2** = parou antes do fim (cota, orçamento ou sem provedor) com notícias
+   sem rótulo; os rótulos obtidos ficam gravados e o resto vai na próxima execução. No workflow, trate o 2 como aviso
+   (não falha), por exemplo `python -m enrichment.classify_news --since <D-3> || [ $? -eq 2 ]`.
 4. `python -m ml.daily`: previsão de 1 e 5 dias, desfechos e explicação. O passo resolve sozinho os acertos das
    previsões anteriores cujo alvo saiu.
 5. Publicar o banco (ou um extrato das tabelas `forecast.*`) para o painel da Fase 10.

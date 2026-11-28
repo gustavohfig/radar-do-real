@@ -87,18 +87,29 @@ class CallRecord:
 class LabelCache:
     """Thin SQLite wrapper; one short connection per operation (safe across processes)."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, read_only: bool = False) -> None:
+        """`read_only=True` (dry-run) never creates the file or the tables: reads of a missing cache are empty."""
         self.path = path
+        self.read_only = read_only
+        if read_only:
+            return
         path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as con, con:
             con.executescript(_DDL)
 
     def _connect(self) -> sqlite3.Connection:
+        if self.read_only:
+            return sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=30)
         return sqlite3.connect(self.path, timeout=30)
+
+    def _readable(self) -> bool:
+        return not self.read_only or self.path.exists()
 
     def get_many(self, keys: list[str]) -> dict[str, NewsClassification]:
         """Cached classifications for the given keys (missing keys are absent)."""
         out: dict[str, NewsClassification] = {}
+        if not self._readable():
+            return out
         with closing(self._connect()) as con:
             for i in range(0, len(keys), 500):
                 chunk = keys[i:i + 500]
@@ -111,6 +122,8 @@ class LabelCache:
     def put(self, key: str, t_hash: str, provider: str, model: str, prompt_version: str,
             label: NewsClassification) -> None:
         """Insert a label (first write wins: a key is never overwritten)."""
+        if self.read_only:
+            raise RuntimeError("LabelCache opened read-only")
         with closing(self._connect()) as con, con:
             con.execute(
                 "INSERT OR IGNORE INTO label_cache VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -119,6 +132,8 @@ class LabelCache:
             )
 
     def log_call(self, rec: CallRecord, now_utc: datetime | None = None) -> None:
+        if self.read_only:
+            raise RuntimeError("LabelCache opened read-only")
         now_utc = now_utc or datetime.now(timezone.utc)
         with closing(self._connect()) as con, con:
             con.execute(
@@ -133,10 +148,22 @@ class LabelCache:
     def calls_today(self, provider: str, now_utc: datetime | None = None) -> int:
         """Requests sent to `provider` in the current Pacific-time day (errors included:
         a rejected request still counts against RPD on the server side)."""
+        if not self._readable():
+            return 0
         with closing(self._connect()) as con:
             (n,) = con.execute("SELECT count(*) FROM call_log WHERE provider = ? AND quota_day = ?",
                                (provider, quota_day(now_utc))).fetchone()
         return int(n)
+
+    def quota_exhausted_today(self, provider: str, now_utc: datetime | None = None) -> bool:
+        """True if `provider` already answered a daily-quota 429 in the current Pacific-time day: the free tier RPD
+        resets only at midnight PT, so the next runs of the same day skip the provider without a request."""
+        if not self._readable():
+            return False
+        with closing(self._connect()) as con:
+            (n,) = con.execute("SELECT count(*) FROM call_log WHERE provider = ? AND quota_day = ? AND status = ?",
+                               (provider, quota_day(now_utc), "error:quota_exhausted")).fetchone()
+        return int(n) > 0
 
     def usage_summary(self) -> list[dict[str, object]]:
         """Calls and tokens per day/provider (for the CLI summary and the report)."""

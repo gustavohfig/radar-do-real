@@ -48,6 +48,12 @@ class TransientError(ProviderError):
     kind = "transient"
 
 
+class EmptyResponse(TransientError):
+    """The provider answered without text. Retried at most once (an empty answer is rarely fixed by waiting)."""
+
+    kind = "empty"
+
+
 class FatalError(ProviderError):
     """Request rejected (400/401/403/404...): retrying will not help."""
 
@@ -192,7 +198,7 @@ class GeminiProvider(LLMProvider):
         usage = getattr(resp, "usage_metadata", None)
         text = getattr(resp, "text", None)
         if not text:
-            raise TransientError("Gemini returned an empty response")
+            raise EmptyResponse("Gemini returned an empty response")
         return ProviderResponse(
             text=text,
             prompt_tokens=getattr(usage, "prompt_token_count", None),
@@ -255,6 +261,8 @@ class OllamaProvider(LLMProvider):
             text = data["message"]["content"]
         except (ValueError, KeyError, TypeError):
             raise TransientError("Ollama returned an unexpected body") from None
+        if not text or not str(text).strip():
+            raise EmptyResponse("Ollama returned an empty response")
         p, o = data.get("prompt_eval_count"), data.get("eval_count")
         return ProviderResponse(text=text, prompt_tokens=p, output_tokens=o,
                                 total_tokens=(p or 0) + (o or 0) if (p is not None or o is not None) else None)

@@ -2,6 +2,10 @@
 
     python -m enrichment.classify_news [--limit N] [--since YYYY-MM-DD] [--dry-run]
                                        [--input sample.jsonl] [--include-labeled] [--no-fallback]
+                                       [--no-noise-filter]
+
+Exit codes: 0 = done (or nothing to do); 2 = stopped before the end (quota, budget or no provider left) with
+articles still without a label. The labels obtained before the stop are saved either way.
 """
 
 from __future__ import annotations
@@ -18,12 +22,14 @@ from enrichment.cache import LabelCache, text_hash
 from enrichment.classifier import NewsClassifier, ProviderSlot, load_prompt
 from enrichment.config import Settings
 from enrichment.news_source import already_labeled, load_from_db, load_from_jsonl
-from enrichment.providers import GeminiProvider, OllamaProvider
+from enrichment.providers import GeminiProvider, OllamaProvider, ProviderUnavailable
 from enrichment.ratelimit import RateLimiter
 from enrichment.schema import NewsItem
 from enrichment.store import StoredLabel, save_labels
 
 logger = logging.getLogger("enrichment.classify_news")
+
+EXIT_PARTIAL = 2  # stopped before the end with unlabeled articles (the rest is retried on the next run)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -38,6 +44,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--budget", type=int, default=None, help="max Gemini requests per Pacific day (default GEMINI_DAILY_BUDGET)")
     p.add_argument("--no-fallback", action="store_true", help="do not fall back to Ollama")
     p.add_argument("--provider", choices=["gemini", "ollama"], default="gemini", help="first provider of the chain")
+    p.add_argument("--no-noise-filter", action="store_true",
+                   help="also send titles that enrichment.news_filters marks as noise (Powell homonyms, CDS-PP...)")
     p.add_argument("--log-level", default="INFO")
     return p.parse_args(argv)
 
@@ -55,18 +63,33 @@ def build_slots(cfg: Settings, args: argparse.Namespace) -> list[ProviderSlot]:
     return [gemini, ollama]
 
 
-def read_items(cfg: Settings, args: argparse.Namespace) -> list[NewsItem]:
-    """Articles to classify, without those already labeled with this prompt_version."""
+def fallback_names(slots: list[ProviderSlot]) -> list[str]:
+    """Providers whose stored labels are upgraded by the primary: the fallbacks, only when the primary is usable
+    now (otherwise the same articles would be re-read on every run just to be served by the fallback cache)."""
+    if len(slots) < 2:
+        return []
+    try:
+        slots[0].provider.check_available()
+    except ProviderUnavailable:
+        return []
+    return [s.provider.name for s in slots[1:] if s.provider.name != slots[0].provider.name]
+
+
+def read_items(cfg: Settings, args: argparse.Namespace, relabel: list[str] | None = None) -> list[NewsItem]:
+    """Articles to classify, without those already labeled with this prompt_version (labels from a provider in
+    `relabel` do not count: they are sent to the primary again)."""
+    noise_filter = not getattr(args, "no_noise_filter", False)
     if args.input is not None:
-        items = load_from_jsonl(args.input, args.limit, args.since)
+        items = load_from_jsonl(args.input, args.limit, args.since, noise_filter=noise_filter)
         if not args.include_labeled and cfg.db_path.exists():
-            done = already_labeled(cfg.db_path, [i.news_id for i in items], cfg.prompt_version)
+            done = already_labeled(cfg.db_path, [i.news_id for i in items], cfg.prompt_version, relabel or [])
             items = [i for i in items if i.news_id not in done]
         return items
     if not cfg.db_path.exists():
         logger.error("Database %s not found; run the ingestion first or use --input", cfg.db_path)
         return []
-    return load_from_db(cfg.db_path, cfg.prompt_version, args.limit, args.since, args.include_labeled)
+    return load_from_db(cfg.db_path, cfg.prompt_version, args.limit, args.since, args.include_labeled,
+                        noise_filter=noise_filter, relabel_providers=relabel or [])
 
 
 def summarize(labels: list[StoredLabel]) -> dict[str, Counter[str]]:
@@ -91,10 +114,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.batch_size:
         cfg = Settings(batch_size=args.batch_size)
     template, prompt_sha = load_prompt(cfg.prompt_path)
-    cache = LabelCache(cfg.cache_db)
+    cache = LabelCache(cfg.cache_db, read_only=args.dry_run)  # dry-run never creates the SQLite file
     slots = build_slots(cfg, args)
+    relabel = [] if args.dry_run else fallback_names(slots)
 
-    items = read_items(cfg, args)
+    items = read_items(cfg, args, relabel)
     print(f"Artigos a classificar: {len(items)} (prompt {cfg.prompt_version}, sha {prompt_sha})")
     if not items:
         return 0
@@ -114,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     labels = clf.classify(items)
-    inserted = save_labels(cfg.db_path, labels) if labels else 0
+    inserted = save_labels(cfg.db_path, labels, replace_providers=relabel) if labels else 0
     st = clf.stats
     print(f"Itens: {st.items} | textos únicos: {st.unique_texts} | cache: {st.cache_hits} "
           f"| classificados agora: {st.classified} | sem rótulo: {st.failed}")
@@ -125,6 +149,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  {fld}: {dict(cnt.most_common())}")
     if st.stopped_reason:
         print(f"Parado antes do fim: {st.stopped_reason}")
+    if st.failed:
+        print(f"Saída {EXIT_PARTIAL}: {st.failed} textos ficaram sem rótulo (serão tentados na próxima execução)")
+        return EXIT_PARTIAL
     return 0
 
 

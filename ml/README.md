@@ -46,7 +46,8 @@ Em Python: `from ml.predict import predict_latest; predict_latest()` devolve um 
 - **Features descobertas das colunas do gold** (`ml.data.discover_features`): toda coluna numérica entra, menos as que
   casam com os padrões de `ml/config.py` (`EXCLUDE_PATTERNS`): `target_*`, datas e proveniência (`*_date`,
   `*_reference`, `*_age_days`, `*_days_since_release`), flags (`is_*`) e níveis de preço não estacionários (`ptax_*`,
-  `fx_spread`, `dtwexbgs`, `focus_fx_*_median`). Se o DE renomear ou acrescentar uma coluna, ela entra sozinha; para
+  `fx_spread`, `dtwexbgs`, `focus_fx_*_median`) e o spread da PTAX em bps (`fx_spread_bps`, microestrutura; ver
+  "Resultado"). Se o DE renomear ou acrescentar uma coluna, ela entra sozinha; para
   tirar um grupo, use `--exclude-features "padrão"`. `check_features` falha se uma coluna `target_*` virar feature.
 
 ## Desenho do backtest
@@ -95,24 +96,24 @@ O relatório versionável fica em `ml/results/backtest_<data>.md`.
 
 ## Resultado
 
-Rodada oficial de 27/11/2026 (`python -m ml.suite`, 641 s a principal), sobre o gold da Fase 5.3 (DFF, DGS e VIX
-na data real da 1ª divulgação do FRED; extrato sha256 `8b9d1a4f8e5c`). Os relatórios completos estão em
-`ml/results/backtest_2026-11-27*.md`. O teste fora da amostra vai de 2012-01-02 a 2026-11 (3.731 dias em 1d, 3.727
-em 5d), com 60 re-treinos trimestrais e treino de 1.105 a 4.799 linhas. A tabela mostra a janela expansiva, com
-IC95 por bootstrap em blocos.
+Rodada oficial de 27/11/2026 (`python -m ml.suite`), sobre o gold da Fase 5.3 (DFF, DGS e VIX na data real da 1ª
+divulgação do FRED; extrato sha256 `8b9d1a4f8e5c`), **sem `fx_spread_bps`** (Fase 8.1, ver abaixo). Os relatórios
+completos estão em `ml/results/backtest_2026-11-27*.md`. O teste fora da amostra vai de 2012-01-02 a 2026-11 (3.731
+dias em 1d, 3.727 em 5d), com 60 re-treinos trimestrais e treino de 1.105 a 4.799 linhas. A tabela mostra a janela
+expansiva, com IC95 por bootstrap em blocos.
 
 | h | modelo | acurácia | ROC AUC [IC95] | log loss [IC95] | Sharpe @3bps [IC95] |
 |---|---|---|---|---|---|
 | 1 | (a) taxa base | 0,481 | 0,475 | 0,6937 | −0,49 [−1,00; 0,04] |
 | 1 | (b) random walk | 0,481 | 0,500 | 0,6931 | 0 (fica fora) |
 | 1 | (c) momentum 1d | 0,514 | 0,498 | 0,6941 | 0,33 [−0,09; 0,79] |
-| 1 | (d) logística | 0,504 | 0,504 | 0,6943 | 0,05 [−0,46; 0,59] |
-| 1 | LightGBM | 0,515 | 0,522 [0,504; 0,540] | 0,6940 [0,6916; 0,6965] | 0,29 [−0,20; 0,77] |
+| 1 | (d) logística | 0,505 | 0,504 | 0,6944 | −0,05 [−0,54; 0,49] |
+| 1 | LightGBM | 0,519 | 0,521 [0,503; 0,540] | 0,6933 [0,6909; 0,6957] | 0,32 [−0,19; 0,84] |
 | 5 | (a) taxa base | 0,498 | 0,461 | 0,6952 | −0,17 [−0,70; 0,37] |
 | 5 | (b) random walk | 0,498 | 0,500 | 0,6931 | 0 (fica fora) |
 | 5 | (c) momentum 5d | 0,500 | 0,463 | 0,6958 | −0,08 [−0,65; 0,42] |
-| 5 | (d) logística | 0,517 | 0,491 | 0,7013 | 0,18 [−0,36; 0,71] |
-| 5 | LightGBM | 0,500 | 0,487 [0,455; 0,520] | 0,7001 [0,6935; 0,7065] | −0,01 [−0,56; 0,52] |
+| 5 | (d) logística | 0,515 | 0,491 | 0,7020 | 0,18 [−0,33; 0,70] |
+| 5 | LightGBM | 0,496 | 0,476 [0,444; 0,507] | 0,7004 [0,6943; 0,7069] | −0,15 [−0,69; 0,36] |
 
 Buy-and-hold de USD rendeu 7,6% a.a. (Sharpe 0,54) no período, sem carry.
 
@@ -121,40 +122,56 @@ a perda do baseline menos a do LightGBM; um valor positivo favorece o LightGBM. 
 
 | h | perda | diferença [IC95] | p bootstrap | DM | p DM |
 |---|---|---|---|---|---|
-| 1 | log loss | −0,00089 [−0,00345; +0,00163] | 0,756 | −0,71 | 0,761 |
-| 1 | Brier | −0,00043 [−0,00169; +0,00082] | 0,751 | −0,69 | 0,755 |
-| 5 | log loss | −0,00691 [−0,01362; −0,00062] | 0,981 | −2,23 | 0,987 |
-| 5 | Brier | −0,00337 [−0,00669; −0,00030] | 0,979 | −2,21 | 0,986 |
+| 1 | log loss | −0,00020 [−0,00269; +0,00237] | 0,543 | −0,16 | 0,563 |
+| 1 | Brier | −0,00010 [−0,00133; +0,00118] | 0,541 | −0,15 | 0,561 |
+| 5 | log loss | −0,00727 [−0,01372; −0,00104] | 0,991 | −2,37 | 0,991 |
+| 5 | Brier | −0,00354 [−0,00673; −0,00046] | 0,991 | −2,35 | 0,991 |
 
-- **O LightGBM não bate o melhor baseline** em nenhum horizonte. Em 1 dia há empate estatístico nas probabilidades.
-  A AUC de 0,522 tem IC95 acima de 0,5, ou seja, o ordenamento tem algum sinal fraco, mas ele não vira probabilidade
-  melhor que 50% (log loss e Brier) nem estratégia significativa (Sharpe 0,29, IC95 contendo 0). Em 5 dias o
-  LightGBM é **significativamente pior** que o random walk: ele aprende relações de nível de juros e inflação que
-  mudam de regime, e a AUC fica em 0,387 em 2015 e 0,347 em 2020. A logística também perde para o random walk em 5
-  dias (log loss 0,7013).
-- Janela rolante de 5 anos: mesmo veredito, um pouco pior (diferença de log loss −0,00272 em 1d e −0,00947 em 5d).
-- Sanidade com alvo embaralhado: AUC 0,488 (1d) e 0,515 (5d) para o LightGBM, perto de 0,5 como esperado.
+- **O LightGBM não bate o melhor baseline** em nenhum horizonte. Em 1 dia há empate estatístico nas probabilidades
+  (log loss 0,6933 contra 0,6931 do random walk). A AUC de 0,521 tem IC95 acima de 0,5, ou seja, o ordenamento tem
+  algum sinal fraco, mas ele não vira probabilidade melhor que 50% (log loss e Brier) nem estratégia significativa
+  (Sharpe 0,32, IC95 contendo 0). Em 5 dias o LightGBM é **significativamente pior** que o random walk: ele aprende
+  relações de nível de juros e inflação que mudam de regime, e a AUC fica em 0,374 em 2015 e 0,370 em 2020. A
+  logística também perde para o random walk em 5 dias (log loss 0,7020).
+- Janela rolante de 5 anos: mesmo veredito, um pouco pior (diferença de log loss −0,00250 em 1d e −0,00936 em 5d).
+- Sanidade com alvo embaralhado: AUC 0,486 (1d) e 0,518 (5d) para o LightGBM, perto de 0,5 como esperado.
+- **`fx_spread_bps` fora do modelo (Fase 8.1)**. A diferença entre a PTAX de compra e a de venda é microestrutura
+  (arredondamento das cotações de 4 casas, liquidez da janela da PTAX), não um motivo para o dólar subir ou cair. No
+  h=5 ela era a 4ª feature por gain (8,2%) e aparecia como "fator" na explicação diária. Agora casa com
+  `EXCLUDE_PATTERNS` (`ml/config.py`), o que deixa 34 features. Mesmo extrato do gold (sha `8b9d1a4f8e5c`), então a
+  diferença abaixo é só a da feature:
+
+  | h | rodada | AUC | log loss | diferença contra o random walk [IC95] | DM p |
+  |---|---|---|---|---|---|
+  | 1 | com `fx_spread_bps` (anterior) | 0,522 | 0,6940 | −0,00089 [−0,00345; +0,00163] | 0,761 |
+  | 1 | sem `fx_spread_bps` | 0,521 | 0,6933 | −0,00020 [−0,00269; +0,00237] | 0,563 |
+  | 5 | com `fx_spread_bps` (anterior) | 0,487 | 0,7001 | −0,00691 [−0,01362; −0,00062] | 0,987 |
+  | 5 | sem `fx_spread_bps` | 0,476 | 0,7004 | −0,00727 [−0,01372; −0,00104] | 0,991 |
+
+  **O veredito não muda**: em 1 dia o LightGBM fica um pouco mais perto do random walk (empate), e em 5 dias continua
+  significativamente pior. A feature não carregava sinal útil; tirá-la só remove um fator sem sentido econômico da
+  explicação.
 - Sensibilidade às séries cuja disponibilidade foi revista no gold (LightGBM, diferença de log loss contra o random
-  walk):
+  walk; todas sem `fx_spread_bps`):
 
   | rodada | h=1: AUC / diferença [IC95] | h=5: AUC / diferença [IC95] |
   |---|---|---|
-  | principal | 0,522 / −0,00089 [−0,00345; +0,00163] | 0,487 / −0,00691 [−0,01362; −0,00062] |
-  | `sem_brent` | 0,515 / −0,00068 [−0,00308; +0,00167] | 0,477 / −0,00891 [−0,01592; −0,00223] |
-  | `sem_vix` | 0,511 / −0,00110 [−0,00364; +0,00142] | 0,474 / −0,00795 [−0,01424; −0,00194] |
-  | `sem_fred_diario` | 0,518 / −0,00023 [−0,00271; +0,00238] | 0,470 / −0,00984 [−0,01662; −0,00350] |
+  | principal | 0,521 / −0,00020 [−0,00269; +0,00237] | 0,476 / −0,00727 [−0,01372; −0,00104] |
+  | `sem_brent` | 0,510 / −0,00136 [−0,00359; +0,00088] | 0,469 / −0,00901 [−0,01529; −0,00275] |
+  | `sem_vix` | 0,516 / −0,00085 [−0,00325; +0,00165] | 0,479 / −0,00838 [−0,01552; −0,00163] |
+  | `sem_fred_diario` | 0,520 / −0,00056 [−0,00351; +0,00226] | 0,479 / −0,01138 [−0,01940; −0,00489] |
 
   Tirar o Brent, o VIX ou as séries diárias do FRED não muda o veredito em nenhum caso.
 - **2007 incompleto**: no gold da Fase 5.3 o Brent do Yahoo começa em 30/07/2007, então só 41,4% dos dias de 2007 têm
   `is_complete` e o 1º dia usável passa a ser 2007-08-01 (antes era 2007-01-02). Saem 146 linhas, todas de treino:
   o 1º fold treina com 1.105 linhas em vez de 1.251, acima do mínimo de 1.000, então nenhum fold se perde (continuam
-  60 re-treinos) e o período de teste é o mesmo. Em relação à rodada provisória (gold 5.2), a AUC de 1d passou de
-  0,513 para 0,522 e a perda de 5d contra o random walk passou de −0,0106 para −0,0069. Essa diferença mistura o gold
+  60 re-treinos) e o período de teste é o mesmo. Em relação à rodada provisória (gold 5.2), e ainda com
+  `fx_spread_bps`, a AUC de 1d passou de 0,513 para 0,522 e a perda de 5d contra o random walk passou de −0,0106 para −0,0069. Essa diferença mistura o gold
   novo (datas reais do FRED), as 146 linhas a menos e o grid novo da logística, e não foi isolada por componente.
   Nenhuma conclusão muda.
 - Grid da logística: depois de a 1ª rodada escolher o piso C = 0,001 em 57 de 60 folds, o grid passou a incluir
-  0,0001 e 0,00001. A logística continua preferindo regularização máxima: o C = 0,00001 sai em 21 de 60 folds em 1d e
-  em 27 de 60 em 5d. Ou seja, o melhor modelo linear é quase uma constante, o que é coerente com a ausência de sinal.
+  0,0001 e 0,00001. A logística continua preferindo regularização máxima: o C = 0,00001 sai em 19 de 60 folds em 1d e
+  em 26 de 60 em 5d. Ou seja, o melhor modelo linear é quase uma constante, o que é coerente com a ausência de sinal.
 - É o resultado esperado em câmbio: a direção do USD/BRL em 1 e 5 dias é praticamente imprevisível com estas
   features. O modelo da Fase 8 deve ser apresentado como uma probabilidade perto de 50%, e não como sinal operável.
 

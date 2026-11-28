@@ -212,12 +212,31 @@ def test_second_run_makes_zero_calls(cache):
     assert g.calls == 0 and len(out) == 30 and all(o.from_cache for o in out) and clf.stats.cache_hits == 30
 
 
-def test_cache_hit_from_fallback_model_is_reused(cache):
+def test_fallback_cache_is_not_reused_when_the_primary_is_available(cache):
+    """A label Ollama gave while Gemini was out goes back to Gemini on the next run (never the other way round)."""
     o = FakeProvider(name="ollama", model="qwen-fake")
     make_classifier(cache, FakeProvider(unavailable=ProviderUnavailable("x")), o).classify(items(1))
-    g = FakeProvider(default=None)
-    out = make_classifier(cache, g, FakeProvider(name="ollama", model="qwen-fake", default=None)).classify(items(1))
-    assert g.calls == 0 and out[0].provider == "ollama" and out[0].from_cache
+    assert o.calls == 1
+    g = FakeProvider()
+    o2 = FakeProvider(name="ollama", model="qwen-fake", default=None)
+    out = make_classifier(cache, g, o2).classify(items(1))
+    assert g.calls == 1 and o2.calls == 0 and out[0].provider == "gemini" and not out[0].from_cache
+
+
+def test_fallback_cache_is_reused_when_the_run_falls_back_again(cache):
+    o = FakeProvider(name="ollama", model="qwen-fake")
+    make_classifier(cache, FakeProvider(unavailable=ProviderUnavailable("x")), o).classify(items(1))
+    o2 = FakeProvider(name="ollama", model="qwen-fake", default=None)
+    out = make_classifier(cache, FakeProvider(unavailable=ProviderUnavailable("x")), o2).classify(items(1))
+    assert o2.calls == 0 and out[0].provider == "ollama" and out[0].from_cache
+
+
+def test_primary_cache_wins_over_fallback(cache):
+    g = FakeProvider()
+    make_classifier(cache, g, FakeProvider(name="ollama", model="qwen-fake", default=None)).classify(items(1))
+    o = FakeProvider(name="ollama", model="qwen-fake", default=None)
+    out = make_classifier(cache, FakeProvider(default=None), o).classify(items(1))
+    assert o.calls == 0 and out[0].provider == "gemini" and out[0].from_cache
 
 
 def test_put_never_overwrites(cache):
@@ -284,7 +303,6 @@ def test_budget_exhausted_is_a_quota_error():
     assert issubclass(BudgetExhausted, QuotaExhausted)
 
 
-@pytest.mark.xfail(strict=True, reason="BUG classifier.py:222: calls_today() ignores the injected clock (self._now)")
 def test_budget_uses_the_injected_clock(cache):
     old = datetime(2020, 1, 1, 12, tzinfo=timezone.utc)
     g = FakeProvider()

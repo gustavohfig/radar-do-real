@@ -2,15 +2,17 @@
 
 Flow for a list of NewsItem:
 1. Same normalized text is classified once per run (several news_ids may share it).
-2. Cache lookup by sha256(text | model | prompt_version | prompt_sha), for every provider of
-   the chain: a text labeled before is never sent again.
+2. Cache lookup by sha256(text | model | prompt_version | prompt_sha) for the PRIMARY provider: a text
+   it labeled before is never sent again. A fallback's cached label (e.g. Ollama while Gemini had no quota) is
+   reused only when the chain falls back to that provider again; otherwise the primary relabels the text.
 3. Remaining texts go in batches (short ids n1..nK in the prompt). The answer must hold exactly
    the ids sent: invalid / missing ids are re-sent alone (up to `max_resend_rounds`), extra or
    duplicated ids are dropped.
 4. Each request passes the daily budget check and the local RPM limiter; 429 (per minute),
    5xx and network errors are retried with exponential backoff (server retryDelay wins).
-   Daily quota, budget, persistent failure or an unavailable provider switch to the next
-   provider (Gemini -> Ollama); with no provider left the run stops cleanly.
+   An empty answer is retried once. Daily quota, budget, persistent failure or an unavailable
+   provider switch to the next provider (Gemini -> Ollama); with no provider left the run stops
+   cleanly. After a daily-quota 429 the provider is skipped for the rest of the Pacific day.
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ from pydantic import ValidationError
 
 from enrichment.cache import CallRecord, LabelCache, make_cache_key, text_hash
 from enrichment.providers import (
+    EmptyResponse,
     FatalError,
     LLMProvider,
     ProviderError,
@@ -38,12 +41,14 @@ from enrichment.providers import (
     TransientError,
 )
 from enrichment.ratelimit import RateLimiter, backoff_delay
-from enrichment.schema import LabelOut, NewsClassification, NewsItem, batch_json_schema
+from enrichment.schema import OPTIONAL_FIELDS, LabelOut, NewsClassification, NewsItem, batch_json_schema
 from enrichment.store import StoredLabel
 
 logger = logging.getLogger("enrichment.classifier")
 
 _NUM_RE = re.compile(r"\d+(?:[.,]\d+)*")
+_THOUSANDS_RE = re.compile(r"\d{1,3}([.,])\d{3}(?:\1\d{3})*")
+MAX_EMPTY_ANSWERS = 2  # an empty answer is retried once, then the provider counts as failed
 
 
 class BudgetExhausted(QuotaExhausted):
@@ -86,12 +91,20 @@ class RunStats:
         return dict(self.__dict__)
 
 
+def _number_forms(token: str) -> set[str]:
+    """Readings of a number token: decimal comma = point (5,22 == 5.22) and, when the separators group digits in
+    threes, also the integer without them ("5.000" == "5,000" == "5000")."""
+    forms = {token.replace(",", ".")}
+    if _THOUSANDS_RE.fullmatch(token):
+        forms.add(token.replace(".", "").replace(",", ""))
+    return forms
+
+
 def numbers_grounded(rationale: str, item: NewsItem) -> bool:
     """True if every number cited in the rationale also appears in the article text."""
     source = f"{item.title} {item.description or ''}"
-    norm = lambda s: s.replace(",", ".")  # noqa: E731  (5,22 == 5.22)
-    found = {norm(n) for n in _NUM_RE.findall(source)}
-    return all(norm(n) in found for n in _NUM_RE.findall(rationale))
+    found: set[str] = set().union(*(_number_forms(n) for n in _NUM_RE.findall(source)))
+    return all(_number_forms(n) & found for n in _NUM_RE.findall(rationale))
 
 
 def load_prompt(path: Any) -> tuple[str, str]:
@@ -178,16 +191,18 @@ class NewsClassifier:
         self._now = now
         self._slot_idx = 0
         self.stats = RunStats()
-        self.schema = batch_json_schema()
+        # optional answer fields (e.g. is_market_recap in classify_v2) are asked only if the prompt mentions them
+        self.schema = batch_json_schema(tuple(f for f in OPTIONAL_FIELDS if f in template))
 
     # ------------------------------------------------------------------ keys / cache
     def _key(self, t_hash: str, model: str) -> str:
         return make_cache_key(t_hash, model, self.prompt_version, self.prompt_sha)
 
-    def cached_labels(self, hashes: list[str]) -> dict[str, tuple[NewsClassification, LLMProvider]]:
-        """Cached labels by text hash, looking at every provider's model in chain order."""
+    def cached_labels(self, hashes: list[str], slots: list[ProviderSlot] | None = None
+                      ) -> dict[str, tuple[NewsClassification, LLMProvider]]:
+        """Cached labels by text hash, looking at the models of `slots` (default: every provider) in chain order."""
         found: dict[str, tuple[NewsClassification, LLMProvider]] = {}
-        for slot in self.slots:
+        for slot in self.slots if slots is None else slots:
             todo = [h for h in hashes if h not in found]
             if not todo:
                 break
@@ -218,8 +233,11 @@ class NewsClassifier:
         """One logical request with budget, rate limit and retries; returns the raw JSON text."""
         p = slot.provider
         p.check_available()
+        if self.cache.quota_exhausted_today(p.name, self._now()):
+            raise QuotaExhausted("daily quota already exhausted earlier today (Pacific day); not calling again")
+        empties = 0
         for attempt in range(1, self.max_attempts + 1):
-            used = self.cache.calls_today(p.name)
+            used = self.cache.calls_today(p.name, self._now())
             if used >= slot.daily_budget:
                 raise BudgetExhausted(f"daily budget of {slot.daily_budget} requests reached ({used} used)")
             slot.limiter.acquire()
@@ -228,6 +246,9 @@ class NewsClassifier:
                 resp = p.generate_json(prompt, self.schema)
             except (RateLimited, TransientError) as exc:
                 self._log(p, n_items, None, time.monotonic() - t0, f"error:{exc.kind}")
+                empties += isinstance(exc, EmptyResponse)
+                if empties >= MAX_EMPTY_ANSWERS:
+                    raise ProviderFailed(f"{empties} empty answers") from None
                 if attempt == self.max_attempts:
                     raise ProviderFailed(f"{self.max_attempts} attempts failed, last: {exc}") from None
                 retry_after = getattr(exc, "retry_after_s", None)
@@ -257,12 +278,23 @@ class NewsClassifier:
                     p.name, p.model, n_items, status, pt, ot, tt, latency)
 
     # ------------------------------------------------------------------ batches
-    def _run_batch(self, batch: list[tuple[str, NewsItem]]) -> dict[str, tuple[NewsClassification, LLMProvider]]:
-        """Classify one batch (by text hash); re-sends missing ids, falls back on provider errors."""
-        out: dict[str, tuple[NewsClassification, LLMProvider]] = {}
+    def _run_batch(self, batch: list[tuple[str, NewsItem]]
+                   ) -> dict[str, tuple[NewsClassification, LLMProvider, bool]]:
+        """Classify one batch (by text hash) -> (label, provider, from_cache); re-sends missing ids, falls back on
+        provider errors. After a fallback, labels that provider gave the same texts before are reused."""
+        out: dict[str, tuple[NewsClassification, LLMProvider, bool]] = {}
         pending = list(batch)
         rounds = 0
+        cache_checked = 0  # slot index whose cache was already read (the primary's is read in classify())
         while pending and (slot := self._current()) is not None:
+            if self._slot_idx != cache_checked:
+                cache_checked = self._slot_idx
+                hits = self.cached_labels([h for h, _ in pending], [slot])
+                out.update({h: (lb, prov, True) for h, (lb, prov) in hits.items()})
+                self.stats.cache_hits += len(hits)
+                pending = [(h, it) for h, it in pending if h not in hits]
+                if not pending:
+                    break
             short = [(f"n{i + 1}", item) for i, (_, item) in enumerate(pending)]
             by_short = {sid: pending[i] for i, (sid, _) in enumerate(short)}
             try:
@@ -277,7 +309,7 @@ class NewsClassifier:
                 t_hash, _ = by_short[sid]
                 self.cache.put(self._key(t_hash, slot.provider.model), t_hash, slot.provider.name,
                                slot.provider.model, self.prompt_version, label)
-                out[t_hash] = (label, slot.provider)
+                out[t_hash] = (label, slot.provider, False)
             pending = [by_short[sid] for sid in missing]
             if pending:
                 rounds += 1
@@ -300,8 +332,11 @@ class NewsClassifier:
             by_hash.setdefault(h, item)
         self.stats.unique_texts = len(by_hash)
 
+        # Only the PRIMARY provider's cache is read up front: a label from a fallback (e.g. Ollama, while Gemini was
+        # out of quota) is not reused forever. The text goes to the primary again, and the fallback's cached label
+        # is served only if this run falls back to it too (see _run_batch).
         results: dict[str, tuple[NewsClassification, LLMProvider, bool]] = {}
-        for h, (label, prov) in self.cached_labels(list(by_hash)).items():
+        for h, (label, prov) in self.cached_labels(list(by_hash), self.slots[:1]).items():
             results[h] = (label, prov, True)
         self.stats.cache_hits = len(results)
 
@@ -309,8 +344,7 @@ class NewsClassifier:
         for i in range(0, len(todo), self.batch_size):
             if self._current() is None:
                 break
-            for h, (label, prov) in self._run_batch(todo[i:i + self.batch_size]).items():
-                results[h] = (label, prov, False)
+            results.update(self._run_batch(todo[i:i + self.batch_size]))
         self.stats.classified = len(results) - self.stats.cache_hits
         self.stats.failed = len(by_hash) - len(results)
 

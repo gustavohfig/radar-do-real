@@ -367,11 +367,23 @@ def test_provider_template_repeated(explain_env, gold_pair, preds) -> None:
     assert s2[0]["written"] == 0 and s2[0]["llm_calls"] == 0
 
 
-def test_rejection_then_provider_failure_is_treated_as_rejection(explain_env, gold_pair, preds) -> None:
-    """Edge (reported as suggestion): round 1 rejected, round 2 quota -> stored as 'rejected', never retried."""
+def test_rejection_then_provider_failure_is_retried(explain_env, gold_pair, preds) -> None:
+    """Only the LAST attempt decides: round 1 rejected, round 2 failed (5xx x3, no daily quota) -> retried."""
     db, holder = explain_env
-    holder["p"] = FakeProvider(script=[invalid_answer, QuotaExhausted("daily")], default=None)
+    holder["p"] = FakeProvider(script=[invalid_answer] + [TransientError("503")] * 3, default=None)
     _run(db, gold_pair[0], preds)
+    assert _stored(db)[0][0] == "template"
     holder["p"] = FakeProvider(default=valid_answer)
     _run(db, gold_pair[0], preds)
-    assert _stored(db)[0][0] == "template" and holder["p"].calls == 0
+    assert _stored(db)[0][0] == "gemini" and holder["p"].calls == 1
+
+
+def test_daily_quota_429_skips_the_provider_for_the_rest_of_the_day(explain_env, gold_pair, preds) -> None:
+    """A daily-quota 429 is logged; later runs of the same Pacific day skip Gemini without a request."""
+    db, holder = explain_env
+    holder["p"] = FakeProvider(script=[QuotaExhausted("daily")], default=None)
+    _run(db, gold_pair[0], preds)
+    assert holder["p"].calls == 1 and _stored(db)[0][0] == "template"
+    holder["p"] = FakeProvider(default=valid_answer)
+    s2 = _run(db, gold_pair[0], preds)
+    assert holder["p"].calls == 0 and _stored(db)[0][0] == "template" and s2[0]["llm_calls"] == 0

@@ -198,9 +198,10 @@ def test_probability_side(payload, headline, ok) -> None:
     assert (_side(payload, headline) == []) is ok, _side(payload, headline)
 
 
-def test_probability_side_colon_style_is_a_false_positive(payload) -> None:
-    """Reported: ':' splits the clause, so 'Dólar em queda: 52,5% de chance' loses its direction word."""
-    assert _side(payload, "Dólar em queda: 52,5% de chance amanhã")
+def test_probability_side_colon_style_is_accepted(payload) -> None:
+    """':' does not split the clause: 'Dólar em queda: 52,5% de chance' keeps its direction word."""
+    assert _side(payload, "Dólar em queda: 52,5% de chance amanhã") == []
+    assert _side(payload, "Dólar em alta: 52,5% de chance amanhã")      # wrong side is still caught
 
 
 def test_probability_fifty_fifty_has_no_side() -> None:
@@ -251,3 +252,42 @@ def test_template_never_cuts_titles_inside_numbers() -> None:
         assert all(q.endswith("…") or q == " ".join(title.split()) for q in quoted)
         if L > 120:
             assert quoted and all(q.endswith("…") for q in quoted)
+
+
+# --------------------------------------------------------------------------- 8.1: dates written out, '?', uppercase
+@pytest.mark.parametrize("text, ok", [
+    ("para 27 de novembro", True),
+    ("para 27 de novembro de 2026", True),
+    ("desde 2 de janeiro de 2012", True),            # caveat date
+    ("para 26 de Novembro", True),                   # month capitalised
+    ("para 28 de novembro", False),
+    ("para 27 de novembro de 2025", False),
+    ("para 1º de dezembro", False),                  # not in this payload
+    ("em 2026", False),                              # a year alone is not a fact
+    ("27 de novembro ou 27/11/2026", True),
+])
+def test_dates_written_out(payload, text, ok) -> None:
+    assert (ungrounded_numbers(text, payload) == []) is ok, ungrounded_numbers(text, payload)
+
+
+def test_ordinal_first_of_month() -> None:
+    pl = build_payload(make_pred(target_date=date(2026, 12, 1)), news_frame(0), CAVEAT)[0]
+    for t in ("para 1º de dezembro", "para 1° de dezembro", "para 1 de dezembro de 2026", "para 01/12"):
+        assert ungrounded_numbers(t, pl) == [], t
+    assert ungrounded_numbers("para 2 de dezembro", pl)
+
+
+@pytest.mark.parametrize("headline, ok", [
+    ("Queda? Não: 47,5% de alta para o dólar", True),
+    ("Alta? Não: 52,5% de queda para o dólar", True),
+    ("Queda? Sim: 52,5% de chance", False),          # '?' splits: no direction word in the clause of 52,5%
+    ("Alta? Não: 52,5% de alta", False),
+])
+def test_question_mark_and_colon_clauses(payload, headline, ok) -> None:
+    assert (_side(payload, headline) == []) is ok, _side(payload, headline)
+
+
+@pytest.mark.parametrize("text", ["FX_RET_1D pesou; há 52,5% de chance de queda",
+                                  "A Probabilidade_Queda é 52,5% de queda"])
+def test_snake_case_uppercase_rejected(payload, text) -> None:
+    assert [e for e in validate_explanation(good_answer(headline=text), payload) if "nomes técnicos" in e]
