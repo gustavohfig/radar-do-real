@@ -9,11 +9,11 @@ Este arquivo acompanha o andamento das fases do projeto e é atualizado a cada e
 | 3 | Demais fontes na camada bronze: Selic, IPCA e CDI (BCB), expectativas Focus, FRED (DXY, juros 10 anos dos EUA, Fed Funds, VIX, Brent) e yfinance (USDBRL, Ibovespa, EWZ) | ✅ Concluída | 1812cdf |
 | 4 | Notícias na camada bronze (Google News RSS e GDELT) | ✅ Concluída | a183fc8 |
 | 5 | dbt: camada silver (tipos, dias úteis do Brasil, corte no Plano Real) e gold (features diárias que só usam informação disponível até o dia) | ✅ Concluída | f7b08de |
-| 6 | LLM (Gemini grátis) classifica as notícias, com uma planilha de respostas corretas para medir a acurácia | ✅ Concluída (6.1 pendente) | 79ba621 |
+| 6 | LLM (Gemini grátis) classifica as notícias, com uma planilha de respostas corretas para medir a acurácia | ✅ Concluída | 79ba621, cb5d9e4 (6.1) |
 | 7 | ML: baseline ingênuo contra LightGBM, testado em janelas sucessivas no tempo | ✅ Concluída | fe45e8a |
 | 8 | Previsão diária para 1 e 5 dias úteis, com a explicação do LLM baseada nos dados reais | ✅ Concluída | fe45e8a |
-| 9 | GitHub Actions rodando tudo todo dia | ⏳ Pendente | |
-| 10 | Painel Streamlit e README de portfólio | ⏳ Pendente | |
+| 9 | GitHub Actions rodando tudo todo dia | ✅ Concluída (falta o dono cadastrar secrets e rodar o bootstrap) | f264d05 |
+| 10 | Painel Streamlit e README de portfólio | ✅ Concluída (falta o deploy no Streamlit Cloud) | f264d05 |
 
 ## Como cada fase é entregue
 
