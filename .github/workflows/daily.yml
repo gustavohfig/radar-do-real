@@ -1,0 +1,311 @@
+# Daily routine of Radar do Real (Phase 9). Docs: docs/automation.md
+#
+# pipeline (token: contents read)  restore state -> ingestion -> dbt build -> news classification -> ml.daily
+#                                   -> app.export -> verify + pack -> artifacts
+# publish  (token: contents write) state -> release `data-latest`; folder site_data/ -> orphan branch `data`
+#
+# Publishing rules (decided in the pipeline job, see the "decide" step):
+#   * the state is published whenever the database verifies (opens, WAL merged, no append-only table shrank),
+#     even if a source or dbt failed: bronze writes are transactional and insert/upsert-only, and
+#     bronze.fred_first_seen must record today's downloads (skipping a day can break the dbt audit for good);
+#   * radar_state_green.tar.gz (rollback point) and the dashboard data only when every required step passed;
+#   * the run is red whenever a required step failed (core ingestion, dbt, ml.daily, export, verify).
+name: daily
+
+on:
+  schedule:
+    # 22:17 UTC = 19:17 BRT, Monday to Friday. After the PTAX (~13h BRT), the B3 close (17h/18h BRT), the NY and
+    # Cboe closes (21:00 UTC in US winter, 20:00 in summer) and FRED's same-day H.15 updates (~16:15 ET), and
+    # still the same BRT date (fred_first_seen counts the BRT day of the download). Off the hour on purpose:
+    # GitHub delays crons at :00.
+    - cron: "17 22 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      skip_publish:
+        description: "Rodar tudo sem publicar estado nem painel (teste)"
+        type: boolean
+        default: false
+      restore_from:
+        description: "Estado a restaurar"
+        type: choice
+        options: [latest, green]
+        default: latest
+      gdelt_minutes:
+        description: "Prazo do GDELT (minutos)"
+        default: "8"
+
+concurrency:
+  group: daily-pipeline
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  STATE_TAG: data-latest
+  PYTHONUNBUFFERED: "1"
+  PYTHONIOENCODING: utf-8
+  LLM_FALLBACK_OLLAMA: "false"   # no Ollama on the runner
+
+jobs:
+  pipeline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    outputs:
+      publish_state: ${{ steps.decide.outputs.publish_state }}
+      publish_green: ${{ steps.decide.outputs.publish_green }}
+      publish_site: ${{ steps.decide.outputs.publish_site }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false   # this job never pushes; the write token lives only in `publish`
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Restore state (release ${{ env.STATE_TAG }})
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET: ${{ inputs.restore_from == 'green' && 'radar_state_green.tar.gz' || 'radar_state.tar.gz' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/state"
+          if ! gh release download "$STATE_TAG" -R "$GITHUB_REPOSITORY" -p "$ASSET" -D "$RUNNER_TEMP/state"; then
+            echo "::error::Estado ausente na release $STATE_TAG. Rode scripts/bootstrap_release.py (docs/automation.md)."
+            exit 1
+          fi
+          python scripts/state.py unpack "$RUNNER_TEMP/state/$ASSET" --manifest-out "$RUNNER_TEMP/restored_manifest.json"
+          python scripts/state.py verify
+
+      - name: Ingest core sources (BCB, Focus, FRED, Yahoo)
+        id: ingest_core
+        continue-on-error: true
+        env:
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+        run: >
+          python -m ingestion.run_all
+          --only bcb_sgs bcb_focus fred fred_first_release fred_first_seen yahoo
+
+      - name: Ingest news (Google News RSS, GDELT; optional)
+        id: ingest_news
+        continue-on-error: true
+        env:
+          GDELT_MINUTES: ${{ inputs.gdelt_minutes || '8' }}   # free text from workflow_dispatch: validated below
+        run: |
+          if ! [[ "$GDELT_MINUTES" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+            echo "::error::gdelt_minutes inválido (use um número, ex.: 8)."
+            exit 1
+          fi
+          python -m ingestion.run_all --only news_google_rss news_gdelt --gdelt-max-minutes "$GDELT_MINUTES"
+
+      - name: dbt build (silver + gold)
+        id: dbt
+        continue-on-error: true
+        run: python -m dbt.cli.main build --project-dir dbt --profiles-dir dbt --target prod
+
+      - name: Classify new news (Gemini; optional)
+        id: classify
+        continue-on-error: true
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo "::warning::GEMINI_API_KEY ausente: notícias novas ficam sem rótulo hoje."
+            exit 0
+          fi
+          python -m enrichment.classify_news --since "$(date -u -d '3 days ago' +%F)" --no-fallback
+
+      - name: Daily forecast + outcomes + explanation
+        id: ml
+        if: steps.dbt.outcome == 'success'
+        continue-on-error: true
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python -m ml.daily --no-fallback
+
+      - name: Fetch previous dashboard data (branch data)
+        if: steps.ml.outcome == 'success'
+        run: |
+          # The branch `data` holds the folder site_data/ (the app reads .../data/site_data/<file>).
+          mkdir -p site_data
+          set +e
+          git ls-remote --exit-code --heads origin data >/dev/null
+          rc=$?
+          set -e
+          if [ "$rc" = 2 ]; then
+            echo "Branch data ainda não existe (1ª publicação)."
+          elif [ "$rc" != 0 ]; then
+            echo "::error::git ls-remote falhou (rc=$rc): rede ou permissão."
+            exit 1
+          else
+            git fetch --depth 1 origin data
+            if git ls-tree -d --name-only FETCH_HEAD | grep -qx site_data; then
+              git archive FETCH_HEAD site_data | tar -x
+            else
+              echo "Branch data sem a pasta site_data/: export começa do zero."
+            fi
+          fi
+
+      - name: Export dashboard data (app.export)
+        id: export
+        if: steps.ml.outcome == 'success'
+        continue-on-error: true
+        run: |
+          if [ ! -f app/export.py ]; then
+            echo "::warning::app/export.py ausente: painel não exportado."
+            exit 0
+          fi
+          python -m app.export --out site_data
+
+      - name: Verify and pack state
+        id: pack
+        if: always() && steps.ingest_core.outcome != 'skipped'
+        continue-on-error: true
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          python scripts/state.py pack --checkpoint --out "$RUNNER_TEMP/out/radar_state.tar.gz" \
+            --manifest-out "$RUNNER_TEMP/out/state_manifest.json"
+          python scripts/state.py verify --baseline "$RUNNER_TEMP/restored_manifest.json"
+
+      - name: Decide what to publish
+        id: decide
+        if: always()
+        env:
+          SKIP: ${{ inputs.skip_publish || false }}
+          CORE: ${{ steps.ingest_core.outcome }}
+          NEWS: ${{ steps.ingest_news.outcome }}
+          DBT: ${{ steps.dbt.outcome }}
+          CLASSIFY: ${{ steps.classify.outcome }}
+          ML: ${{ steps.ml.outcome }}
+          EXPORT: ${{ steps.export.outcome }}
+          PACK: ${{ steps.pack.outcome }}
+        run: |
+          state=false; green=false; site=false
+          [ "$PACK" = success ] && state=true
+          if [ "$state" = true ] && [ "$CORE" = success ] && [ "$DBT" = success ] && [ "$ML" = success ] \
+             && [ "$EXPORT" = success ]; then green=true; fi
+          if [ "$green" = true ] && [ -f site_data/meta.json ]; then site=true; fi
+          if [ "$SKIP" = true ]; then state=false; green=false; site=false; fi
+          {
+            echo "publish_state=$state"; echo "publish_green=$green"; echo "publish_site=$site"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Rotina diária"
+            echo "| passo | resultado |"; echo "|---|---|"
+            echo "| ingestão (BCB, Focus, FRED, Yahoo) | $CORE |"
+            echo "| ingestão de notícias (opcional) | $NEWS |"
+            echo "| dbt build | $DBT |"
+            echo "| classificação de notícias (opcional) | ${CLASSIFY:-skipped} |"
+            echo "| ml.daily | ${ML:-skipped} |"
+            echo "| app.export | ${EXPORT:-skipped} |"
+            echo "| verificar e empacotar estado | ${PACK:-skipped} |"
+            echo ""
+            echo "publicar estado: **$state** | ponto de rollback (green): **$green** | painel: **$site** | skip_publish: $SKIP"
+          } >> "$GITHUB_STEP_SUMMARY"
+          [ "$NEWS" = success ] || echo "::warning::Ingestão de notícias falhou (opcional): veja o log do passo."
+          [ "${CLASSIFY:-skipped}" != failure ] || echo "::warning::Classificação de notícias falhou (opcional)."
+
+      - name: Upload state artifact
+        if: always() && steps.pack.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: state
+          path: |
+            ${{ runner.temp }}/out/radar_state.tar.gz
+            ${{ runner.temp }}/out/state_manifest.json
+          retention-days: 3
+          compression-level: 0   # already gzip
+
+      - name: Upload dashboard artifact
+        if: always() && steps.decide.outputs.publish_site == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: site_data
+          path: site_data/
+          retention-days: 3
+
+      - name: Upload debug logs (dbt run_results, today's bronze files)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: debug
+          path: |
+            dbt/target/run_results.json
+            dbt/logs/
+            data/bronze/
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Fail the run if a required step failed
+        if: always()
+        env:
+          CORE: ${{ steps.ingest_core.outcome }}
+          DBT: ${{ steps.dbt.outcome }}
+          ML: ${{ steps.ml.outcome }}
+          EXPORT: ${{ steps.export.outcome }}
+          PACK: ${{ steps.pack.outcome }}
+        run: |
+          bad=""
+          for s in "core=$CORE" "dbt=$DBT" "ml=$ML" "export=$EXPORT" "pack=$PACK"; do
+            [ "${s#*=}" = success ] || bad="$bad ${s%%=*}(${s#*=})"
+          done
+          if [ -n "$bad" ]; then echo "::error::Passos obrigatórios com falha:$bad"; exit 1; fi
+
+  publish:
+    needs: pipeline
+    if: always() && needs.pipeline.outputs.publish_state == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: state
+          path: out
+
+      - name: Publish state to release ${{ env.STATE_TAG }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GREEN: ${{ needs.pipeline.outputs.publish_green }}
+        run: |
+          files="out/radar_state.tar.gz out/state_manifest.json"
+          if [ "$GREEN" = true ]; then
+            cp out/radar_state.tar.gz out/radar_state_green.tar.gz
+            files="$files out/radar_state_green.tar.gz"
+          fi
+          gh release upload "$STATE_TAG" $files -R "$GITHUB_REPOSITORY" --clobber
+          echo "estado publicado (green=$GREEN): $(du -h out/radar_state.tar.gz | cut -f1)" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/download-artifact@v8
+        if: needs.pipeline.outputs.publish_site == 'true'
+        with:
+          name: site_data
+          path: pub/site_data
+
+      - name: Publish dashboard data to branch data (single orphan commit)
+        if: needs.pipeline.outputs.publish_site == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The commit holds the folder site_data/ (raw URL: .../radar-do-real/data/site_data/<file>).
+          cd pub
+          git init -q -b data
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "site_data: run ${GITHUB_RUN_ID} (${GITHUB_SHA::7})"
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git fetch -q --depth 1 "$remote" data 2>/dev/null \
+             && [ "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse 'FETCH_HEAD^{tree}')" ]; then
+            echo "painel sem mudança: branch data mantida" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # Force only the `data` branch (one commit, no history); main is never touched here.
+          git push -q --force "$remote" HEAD:refs/heads/data
+          echo "painel publicado na branch data" >> "$GITHUB_STEP_SUMMARY"

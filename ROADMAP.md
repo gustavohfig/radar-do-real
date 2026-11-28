@@ -23,7 +23,7 @@ O dono da fase (`de` ou `dev`) implementa. Em seguida, o `dev-teste-reviewer` re
 
 As pendências da revisão da Fase 3 foram resolvidas no commit "Fase 3.1". As regras de limpeza para o silver (Fase 5) estão em `ingestion/README.md`, seção "Regras para o silver".
 
-Sugestões opcionais da revisão da Fase 3.3: documentar que um KeyboardInterrupt durante o ROLLBACK mascara a exceção original; deixar explícito na docstring de `run_in_transaction` que só `TransactionException` cai para DEBUG.
+Sugestões opcionais da revisão da Fase 3.3: resolvidas (5ef6e65).
 
 Fase 6.1 (revisão da Fase 6; nenhuma afeta a rotina diária):
 - Bug: `--input` com `--since` quebra com data com fuso (`enrichment/news_source.py:70`; teste xfail).
@@ -33,22 +33,16 @@ Fase 6.1 (revisão da Fase 6; nenhuma afeta a rotina diária):
 - Filtros na ingestão de notícias (homônimos de Powell, CDS-PP, obituários).
 - `requirements-dev.txt`: remover `colorama` e `packaging`, que agora estão no `requirements.txt`.
 
-Fase 4.1 (revisão da Fase 4; nenhuma bloqueante):
-- Reservar parte do prazo do GDELT para os artigos (hoje as timelines podem gastar os 20 min).
-- `ingestion/README.md:301` ainda diz que `QueryFailures` dá exit 1 (throttling dá 0).
-- Retry do GDELT detecta transitório pelo texto da mensagem; trocar por exceção tipada.
-- Trecho de janela truncada no incremental nunca é relido.
-- Resumo do CLI do Google se perde quando uma query falha.
-- `run_all.GDELT_MAX_MINUTES` global alterado pelo `main()`.
-- Backfill de artigos do GDELT 2024–2026 pendente (várias execuções por causa do 429).
+Fase 4.1: resolvida (5ef6e65). Sobra: backfill de artigos do GDELT só cobre set–nov/2026 (628 notícias) por causa do 429; chegar a 2024 exige ~20 execuções de 60 min de `python -m ingestion.news_gdelt --skip-timelines --backfill-since 2024-01-01 --max-minutes 60`.
 
 Fase 5 (limitações conhecidas, ver `dbt/README.md`):
 - VIX, Brent e 10 anos vêm do Yahoo (D-1); Brent `BZ=F` só desde 2007-07-30 (`is_complete` 2007 = 41,4%) e sem ajuste de rolagem.
 - DFF/DGS2/DTWEXBGS: `greatest(regra de calendário, 1ª vintage ALFRED estrita)`; antes do ALFRED, só a regra.
 - Auditoria `fred_first_seen` só vale para observações a partir de 2026-11-28.
-- Sugestão: `fred_first_seen.read_file` descarta o fuso sem converter para UTC.
+- Download tardio do FRED vira piso (`first_seen_available_date`) e só gera WARN, sem reprovar o build (5ef6e65).
+- Sugestões: alerta no CI quando o atraso passar de ~2 dias úteis (com `max_age_daily_fred = 14`, DFF/DGS2 ficam nulos e `is_complete` cai); tratar `first_seen` nulo dentro do escopo como "visto hoje" caso o passo falhe e o dbt rode mesmo assim.
 
-Fase 7 (resultado oficial, gold da Fase 5): LightGBM não bate o random walk. h=1 AUC 0,522 [0,504; 0,540], Δlog loss −0,00089 [−0,00345; +0,00163], DM p 0,761; h=5 significativamente pior (Δ −0,00691). Detalhes em `ml/README.md` e `ml/results/`.
+Fase 7 (resultado oficial, 35 features, sem `fx_spread_bps` e com `focus_fx_month_gap`): LightGBM não bate o random walk. h=1 AUC 0,518 [0,500; 0,535], Δlog loss −0,00135 [−0,00407; +0,00139], DM p 0,837 (empate); h=5 significativamente pior (Δ −0,00934 [−0,01641; −0,00278]); janela rolante significativamente pior nos dois horizontes. Detalhes em `ml/README.md` e `ml/results/`.
 
 Fase 8.1 (revisão; nenhuma bloqueante):
 - `explain.py:446` `_clauses` separa no ":" e recusa manchetes como "Dólar em queda: 52,5% de chance".
@@ -66,3 +60,10 @@ Pendências 6.1 e 8.1: resolvidas (cb5d9e4). Sobras (não bloqueantes):
 - `fallback_names` não consulta `quota_exhausted_today`; template regravado com 0 chamadas em dia de cota estourada; `ROLLBACK` no `except` de `store.save_labels` pode mascarar o erro.
 - `fx_spread_bps` fora do modelo (artefato de microestrutura); veredito do backtest igual.
 
+Fases 9 e 10 (sobras das revisões; nenhuma bloqueante):
+- Efeito do `keepalive.yml` (evitar que o GitHub desligue o cron após 60 dias sem commit) não dá para verificar antes de acontecer.
+- `git fetch ... 2>/dev/null` no job `publish` esconde erro de rede (inofensivo: cai no caminho "branch inexistente").
+- Placar ao vivo começa vazio (as 4 previsões locais são retroativas: gravadas depois das 13h BRT do dia útil seguinte). Com 0 resolvidas, trocar o aviso de amostra pequena por um `st.info` "ainda não há previsões ao vivo".
+- Legenda do gráfico (`app/streamlit_app.py:317`): "depois da PTAX seguinte à data dos dados" vale para os dois horizontes; card "A previsão de hoje" sem selo de retroativa/alvo já passou.
+- Vigiar no CI se as rodadas saem com `as_of` = D−1 (PTAX de D ainda fora do SGS às 19:17); se sim, o placar nunca sai de 0 — mostrar `history_live_resolved` no resumo do workflow nas primeiras semanas.
+- Passos do dono: `gh secret set FRED_API_KEY` / `GEMINI_API_KEY`, `scripts/bootstrap_release.py`, 1ª execução manual do `daily.yml`, deploy no Streamlit Cloud e link no README.

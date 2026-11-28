@@ -6,3 +6,4 @@ data/
 *.duckdb.wal
 dbt/target/
 dbt/logs/
+site_data/

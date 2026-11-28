@@ -1,0 +1,43 @@
+# Unit tests (no network: pytest.ini excludes the `network` marker) and dbt parse. No secrets.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PYTHONIOENCODING: utf-8
+      LLM_FALLBACK_OLLAMA: "false"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+            app/requirements.txt
+
+      - name: Install dependencies (pipeline + tests + dashboard)
+        run: pip install -r requirements-dev.txt -r app/requirements.txt
+
+      - name: pytest
+        run: python -m pytest -q
+
+      - name: dbt parse
+        run: python -m dbt.cli.main parse --project-dir dbt --profiles-dir dbt --target prod

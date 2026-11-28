@@ -1,0 +1,26 @@
+# Monthly keepalive: GitHub disables scheduled workflows of a public repository after 60 days without activity.
+# Re-enabling daily.yml through the API is a no-op when it is already enabled. NOT verified in practice yet
+# (whether this API call resets the inactivity timer is undocumented); see docs/automation.md.
+name: keepalive
+
+on:
+  schedule:
+    - cron: "41 12 1 * *"   # day 1 of every month, 12:41 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  enable-daily:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Re-enable daily.yml
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/daily.yml/enable"
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/daily.yml" --jq '"daily.yml: \(.state)"'
