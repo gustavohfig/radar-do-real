@@ -5,7 +5,7 @@ dia útil. Ele coleta o câmbio, dados macro do Brasil e do mundo e notícias, u
 para explicar a previsão em português, e publica num painel a probabilidade de alta ou queda do USD/BRL em 1 e 5
 dias úteis, com o placar de acertos.
 
-**Painel ao vivo:** _em breve_ (`https://radar-do-real.streamlit.app`, placeholder até o deploy) ·
+**Painel ao vivo:** [radar-do-real.streamlit.app](https://radar-do-real.streamlit.app) ·
 **Custo:** R$ 0 · **Stack:** Python 3.12, DuckDB, dbt, LightGBM, Gemini (free tier), GitHub Actions e Streamlit
 
 > **Resultado honesto:** o modelo **não bate o random walk** (o palpite fixo de 50%). Em 1 dia há empate

@@ -12,8 +12,8 @@ Este arquivo acompanha o andamento das fases do projeto e é atualizado a cada e
 | 6 | LLM (Gemini grátis) classifica as notícias, com uma planilha de respostas corretas para medir a acurácia | ✅ Concluída | 79ba621, cb5d9e4 (6.1) |
 | 7 | ML: baseline ingênuo contra LightGBM, testado em janelas sucessivas no tempo | ✅ Concluída | fe45e8a |
 | 8 | Previsão diária para 1 e 5 dias úteis, com a explicação do LLM baseada nos dados reais | ✅ Concluída | fe45e8a |
-| 9 | GitHub Actions rodando tudo todo dia | ✅ Concluída (falta o dono cadastrar secrets e rodar o bootstrap) | f264d05 |
-| 10 | Painel Streamlit e README de portfólio | ✅ Concluída (falta o deploy no Streamlit Cloud) | f264d05 |
+| 9 | GitHub Actions rodando tudo todo dia | ✅ Concluída, 1ª publicação em 28/11 | f264d05 |
+| 10 | Painel Streamlit e README de portfólio | ✅ Concluída, no ar em https://radar-do-real.streamlit.app | f264d05 |
 
 ## Como cada fase é entregue
 
@@ -66,4 +66,4 @@ Fases 9 e 10 (sobras das revisões; nenhuma bloqueante):
 - Placar ao vivo começa vazio (as 4 previsões locais são retroativas: gravadas depois das 13h BRT do dia útil seguinte). Com 0 resolvidas, trocar o aviso de amostra pequena por um `st.info` "ainda não há previsões ao vivo".
 - Legenda do gráfico (`app/streamlit_app.py:317`): "depois da PTAX seguinte à data dos dados" vale para os dois horizontes; card "A previsão de hoje" sem selo de retroativa/alvo já passou.
 - Vigiar no CI se as rodadas saem com `as_of` = D−1 (PTAX de D ainda fora do SGS às 19:17); se sim, o placar nunca sai de 0 — mostrar `history_live_resolved` no resumo do workflow nas primeiras semanas.
-- Passos do dono: `gh secret set FRED_API_KEY` / `GEMINI_API_KEY`, `scripts/bootstrap_release.py`, 1ª execução manual do `daily.yml`, deploy no Streamlit Cloud e link no README.
+- Passos do dono: feitos em 28/11 (secrets, bootstrap, 1ª execução com publicação e deploy no Streamlit Cloud). O Python do app ficou no padrão do Streamlit Cloud, não no 3.12.
