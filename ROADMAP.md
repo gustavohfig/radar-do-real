@@ -33,7 +33,7 @@ Fase 6.1 (revisão da Fase 6; nenhuma afeta a rotina diária):
 - Filtros na ingestão de notícias (homônimos de Powell, CDS-PP, obituários).
 - `requirements-dev.txt`: remover `colorama` e `packaging`, que agora estão no `requirements.txt`.
 
-Fase 4.1: resolvida (5ef6e65). Sobra: backfill de artigos do GDELT só cobre set–nov/2026 (628 notícias) por causa do 429; chegar a 2024 exige ~20 execuções de 60 min de `python -m ingestion.news_gdelt --skip-timelines --backfill-since 2024-01-01 --max-minutes 60`.
+Fase 4.1: resolvida (5ef6e65). Sobra: backfill de artigos do GDELT só cobre set–nov/2026 (628 notícias) por causa do 429; chegar a 2024 exige ~20 execuções. **Em andamento no GitHub Actions**: `.github/workflows/backfill_gdelt.yml` (03:41, 09:41 e 15:41 UTC, 50 min cada, mesmo grupo de concorrência do `daily`, publica só o `radar_state.tar.gz`). Ele vira no-op quando `news_gdelt --check-backfill --backfill-since 2024-01-01` diz `backfill_done=true`; aí remover o workflow (`docs/automation.md`). Os artigos antigos ficam sem rótulo do LLM até um `classify_news --since 2024-01-01`.
 
 Fase 5 (limitações conhecidas, ver `dbt/README.md`):
 - VIX, Brent e 10 anos vêm do Yahoo (D-1); Brent `BZ=F` só desde 2007-07-30 (`is_complete` 2007 = 41,4%) e sem ajuste de rolagem.
@@ -55,7 +55,7 @@ Fase 8.1 (revisão; nenhuma bloqueante):
 - Parágrafos de README raiz das Fases 7 e 8 ficam para a Fase 10.
 
 Pendências 6.1 e 8.1: resolvidas (cb5d9e4). Sobras (não bloqueantes):
-- `classify_v2` ainda não avaliado no golden set (padrão continua `classify_v1`).
+- `classify_v2` avaliado no golden set em 28/11 (`enrichment/README.md`, seção "Avaliação classify_v1 vs classify_v2"). A direção nos relevantes melhorou (F1 macro 67,1% → 80,3%, IC 95% do Δ [+1,7; +25,4] p.p., McNemar p = 0,22) e houve 0 inversões de sinal (eram 2). Mas a relevância `alta` (F1 81,1% → 72,4%, 34 itens) e o tema `commodities` (100% → 75%) pioraram, e a calibração mudou. **O padrão continua `classify_v1`.** Antes de um `classify_v3`: `explain.py` e `ml/news.py` estão fixos em `classify_v1` (não leem o `Settings`), os cortes de confiança 0,7 precisam ser recalibrados, e é preciso planejar o backfill dos rótulos.
 - Filtro de ruído: falsos positivos documentados ("Powell sinaliza…", "CDS de 5 anos do Brasil", "Bank CDs").
 - `fallback_names` não consulta `quota_exhausted_today`; template regravado com 0 chamadas em dia de cota estourada; `ROLLBACK` no `except` de `store.save_labels` pode mascarar o erro.
 - `fx_spread_bps` fora do modelo (artefato de microestrutura); veredito do backtest igual.

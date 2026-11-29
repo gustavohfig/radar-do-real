@@ -91,6 +91,29 @@ O `app.export` grava `site_data/` (latest.json, history.parquet, ptax.parquet, b
 
 Os segredos entram só via `${{ secrets.* }}` no `env` do passo. O GitHub mascara os valores no log, e os módulos nunca imprimem a chave (`redact_url`). O `GITHUB_TOKEN` é o automático da execução.
 
+## Backfill do GDELT no Actions (temporário)
+
+O `.github/workflows/backfill_gdelt.yml` termina o backfill de artigos do GDELT até **2024-01-01** sem depender da máquina do dono. Em 28/11/2026 o bronze tinha artigos só de set–nov/2026. A ~14 respostas OK por hora (70–80% de 429), chegar a 2024 leva umas 20 execuções de 50 min, ou seja, cerca de uma semana com 3 execuções por dia.
+
+| item | como é |
+|---|---|
+| horário | `cron: "41 3,9,15 * * *"`: 03:41, 09:41 e 15:41 UTC todo dia, longe das 22:17 UTC do `daily` mesmo com 1 h de atraso do cron e 1 h de execução. Também roda por `workflow_dispatch` (`max_minutes`, validado com regex e entre 1 e 55; `skip_publish`) |
+| passos | restaurar o `radar_state.tar.gz` (igual ao `daily`) → `news_gdelt --check-backfill` → `news_gdelt --skip-timelines --backfill-since 2024-01-01 --max-minutes 50` → `state.py pack --checkpoint` + `verify --baseline` → job `publish` |
+| o que publica | **só** `radar_state.tar.gz` e `state_manifest.json` na `data-latest`. O `radar_state_green.tar.gz` e a branch `data` (painel) ficam como estão: essa execução não roda dbt, `ml.daily` nem export, então não é um estado "todos os passos passaram" |
+| o que o `daily` seguinte restaura | o `radar_state.tar.gz` publicado aqui: o mesmo banco, com mais linhas em `bronze.news`, `bronze.news_query_hit` e `bronze.news_fetch_log`. O incremental do `daily` continua do `max(window_end)` do log (o backfill também roda o incremental antes de andar para trás), e o `dbt build` do `daily` não depende de notícias |
+| concorrência | mesmo grupo `daily-pipeline`, com `cancel-in-progress: false`: as duas rotinas nunca rodam juntas nem disputam a release, e o `publish` faz parte da mesma execução (o `daily` só começa depois dele) |
+| throttling × erro | 429 e prazo esgotado dão exit 0 (verde). Erro real do GDELT (query recusada, payload inválido, DuckDB) deixa a execução **vermelha**, mas o estado ainda é publicado se o `verify` passar: cada janela é uma transação, então o que foi baixado fica. `verify` reprovado = nada publicado |
+| segurança | token `contents: read` no job que fala com o GDELT, checkout com `persist-credentials: false`, `contents: write` só no `publish`, nenhum `${{ }}` dentro de `run:` (entradas vão por `env`), sem segredos (o GDELT não tem chave), as mesmas versões de actions do `daily` |
+| artefatos | `state` (3 dias) e `debug` (7 dias, só `data/bronze/news_gdelt/` da execução) |
+
+**Cuidado com o `workflow_dispatch`**: com `cancel-in-progress: false`, o GitHub guarda **uma** execução pendente por grupo. Se um backfill estiver rodando, o `daily` estiver na fila e outro backfill entrar na fila, o `daily` pendente é **cancelado**. Os crons deixam pelo menos 5 h de folga antes das 22:17. Só não dispare o backfill à mão entre ~21:00 e 23:30 UTC de dia útil.
+
+**Rollback**: restaurar o `green` (`daily` com `restore_from=green`) descarta o backfill feito depois do último `green`. Não se perde nada de vez: o backfill retoma do `min(window_start)` do log e refaz essas janelas.
+
+**Classificação**: o `daily` só classifica notícias dos últimos 3 dias (`--since <hoje-3>`). Os artigos antigos do backfill ficam sem rótulo até alguém rodar `enrichment.classify_news --since 2024-01-01` (com o orçamento do Gemini em mente).
+
+**Quando terminar**: a 1ª execução em que o log já alcança 2024-01-01 em todas as queries, sem buracos de janela truncada, vira um no-op rápido. Ela escreve `backfill_done=true` no log e um `::notice::`, e não faz requisição nem publica nada. Para conferir à mão: `python -m ingestion.news_gdelt --check-backfill --backfill-since 2024-01-01`. Aí **remova o workflow** (`git rm .github/workflows/backfill_gdelt.yml`, ou desligue em Actions → backfill_gdelt → Disable workflow) e atualize o ROADMAP.
+
 ## Custos
 
 Zero. O repositório é público, então os minutos do Actions, o armazenamento dos artefatos e o cache do pip não são cobrados. Releases e branches não têm custo. O Gemini roda no free tier: 2 a 4 requisições por dia na explicação, mais 1 lote a cada 25 notícias novas na classificação, dentro do `GEMINI_DAILY_BUDGET` (200). Não há Ollama no runner.

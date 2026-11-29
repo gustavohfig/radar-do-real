@@ -456,6 +456,28 @@ def fetched_range(connect: ConnFactory, query_id: str) -> tuple[datetime | None,
     return lo, hi
 
 
+def backfill_floor(backfill_since: date) -> datetime:
+    """Oldest instant the backfill walks down to (never before the DOC 2.0 index start)."""
+    return datetime.combine(max(backfill_since, HISTORY_FLOOR), datetime.min.time())
+
+
+def backfill_status(con_or_path: duckdb.DuckDBPyConnection | Path, backfill_since: date,
+                    query_ids: list[str] | None = None) -> dict[str, tuple[datetime | None, int, bool]]:
+    """Per query: (oldest covered instant, holes left by truncated windows, done?).
+
+    Done = the fetch log reaches `backfill_since` (floored at 2017-01-01) and has no truncated-window hole,
+    i.e. a `--backfill-since` run would make no backfill request. Used by the backfill workflow to stop itself.
+    """
+    connect = conn_factory(con_or_path)
+    floor = backfill_floor(backfill_since)
+    out: dict[str, tuple[datetime | None, int, bool]] = {}
+    for qid in query_ids or list(QUERIES):
+        lo, _ = fetched_range(connect, qid)
+        holes = len(fetch_gaps(connect, qid))
+        out[qid] = (lo, holes, lo is not None and lo <= floor and holes == 0)
+    return out
+
+
 def floor_hours(ts: datetime, hours: int) -> datetime:
     """Floor a naive UTC timestamp to a multiple of `hours` since midnight."""
     ts = ts.replace(minute=0, second=0, microsecond=0)
@@ -597,7 +619,7 @@ def _backfill(connect: ConnFactory, session: requests.Session, throttle: _Thrott
 
     A truncated window (250 cap) moves the cursor only to the oldest article returned and
     halves that query's window (down to MIN_BACKFILL_WINDOW_HOURS), so nothing is skipped."""
-    floor = datetime.combine(max(backfill_since, HISTORY_FLOOR), datetime.min.time())
+    floor = backfill_floor(backfill_since)
     cursors: dict[str, datetime | None] = {}
     for qid in qids:
         try:
@@ -762,6 +784,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--backfill-window-hours", type=int, default=DEFAULT_BACKFILL_WINDOW_HOURS)
     p.add_argument("--skip-articles", action="store_true", help="do not fetch article lists")
     p.add_argument("--skip-timelines", action="store_true", help="do not fetch daily tone/volume")
+    p.add_argument("--check-backfill", action="store_true",
+                   help="only report whether the fetch log already covers --backfill-since for every query "
+                        "(prints backfill_done=true|false, makes no request, exit 0)")
     p.add_argument("--db", type=Path, default=DEFAULT_DB_PATH)
     p.add_argument("--log-level", default="INFO")
     return p.parse_args(argv)
@@ -773,6 +798,14 @@ def main(argv: list[str] | None = None) -> int:
     Exit 1 only for real errors; throttling and a spent budget are warnings (exit 0)."""
     args = parse_args(argv)
     setup_logging(args.log_level)
+    if args.check_backfill:
+        if args.backfill_since is None:
+            raise SystemExit("--check-backfill needs --backfill-since")
+        status = backfill_status(args.db, args.backfill_since, args.queries)
+        for qid, (lo, holes, done) in status.items():
+            print(f"backfill query={qid} oldest_covered={lo} truncated_holes={holes} done={str(done).lower()}")
+        print(f"backfill_done={str(all(d for _, _, d in status.values())).lower()}")
+        return 0
     deadline = Deadline(args.max_minutes if args.max_minutes and args.max_minutes > 0 else None)
     errors: list[str] = []
     warnings: list[str] = []

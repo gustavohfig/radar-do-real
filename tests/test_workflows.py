@@ -27,7 +27,8 @@ def _load(name: str) -> dict:
 DAILY = _load("daily.yml")
 CI = _load("ci.yml")
 KEEPALIVE = _load("keepalive.yml")
-ALL = (DAILY, CI, KEEPALIVE)
+BACKFILL = _load("backfill_gdelt.yml")
+ALL = (DAILY, CI, KEEPALIVE, BACKFILL)
 
 
 def _steps(wf: dict):
@@ -52,7 +53,7 @@ def _bash() -> str | None:
 
 # --- static security checks ----------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("wf_name", ["daily.yml", "ci.yml", "keepalive.yml"])
+@pytest.mark.parametrize("wf_name", ["daily.yml", "ci.yml", "keepalive.yml", "backfill_gdelt.yml"])
 def test_secrets_only_in_step_env(wf_name: str) -> None:
     wf = _load(wf_name)
     for job_id, job in wf["jobs"].items():
@@ -299,3 +300,123 @@ def test_fetch_previous_layout_roundtrip(tmp_path: Path) -> None:
     subprocess.run(["git", "remote", "set-url", "origin", (tmp_path / "nope.git").as_posix()], cwd=work, check=True)
     res = subprocess.run([bash, "-e", "-c", script], cwd=work, capture_output=True, text=True, timeout=60)
     assert res.returncode == 1
+
+
+# --- backfill_gdelt.yml (temporary GDELT article backfill) ---------------------------------------------------
+
+def _run_backfill_step(tmp_path: Path, name: str, env: dict[str, str], replace: tuple = ()) -> tuple[int, str, str]:
+    bash = _bash()
+    if not bash:
+        pytest.skip("bash not available")
+    script = _step(BACKFILL, name)["run"]
+    for a, b in replace:
+        assert a in script, a
+        script = script.replace(a, b)
+    out = tmp_path / "gh_output"
+    out.write_text("", encoding="utf-8")
+    full = {**os.environ, "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(out),
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md"), "BACKFILL_SINCE": "2024-01-01", **env}
+    # GitHub's default shell is `bash -e {0}` (no pipefail): simulate exactly that
+    res = subprocess.run([bash, "-e", "-c", script], cwd=tmp_path, env=full, capture_output=True, text=True,
+                         timeout=60)
+    return res.returncode, out.read_text(encoding="utf-8"), res.stdout
+
+
+def test_backfill_shares_the_daily_concurrency_group() -> None:
+    assert BACKFILL["concurrency"] == DAILY["concurrency"] == {"group": "daily-pipeline",
+                                                               "cancel-in-progress": False}
+
+
+def test_backfill_security_parity_with_daily() -> None:
+    assert BACKFILL["permissions"] == {"contents": "read"}
+    jobs = BACKFILL["jobs"]
+    assert set(jobs) == {"backfill", "publish"}
+    assert "permissions" not in jobs["backfill"]
+    assert jobs["publish"]["permissions"] == {"contents": "write"}
+    checkout = next(s for s in jobs["backfill"]["steps"] if s.get("uses", "").startswith("actions/checkout"))
+    assert checkout["with"]["persist-credentials"] is False
+    assert all("timeout-minutes" in j for j in jobs.values())
+    assert jobs["backfill"]["timeout-minutes"] >= 55 + 5  # max_minutes cap + install/restore/pack
+    uses = {s["uses"] for _, s in _steps(BACKFILL) if "uses" in s}
+    daily_uses = {s["uses"] for _, s in _steps(DAILY) if "uses" in s}
+    assert uses <= daily_uses
+    assert not re.search(r"\$\{\{\s*secrets", (WF / "backfill_gdelt.yml").read_text(encoding="utf-8"))
+
+
+def test_backfill_schedule_far_from_daily() -> None:
+    (cron,) = BACKFILL["on"]["schedule"]
+    minute, hours, *_ = cron["cron"].split()
+    starts = [int(h) * 60 + int(minute) for h in hours.split(",")]
+    daily = 22 * 60 + 17
+    worst_end = 65 + 10 + 60  # backfill + publish timeouts + 1 h cron delay
+    for s in starts:
+        gap = (daily - s) % (24 * 60)
+        assert gap >= worst_end + 60, f"backfill at {s // 60:02d}:{s % 60:02d} UTC too close to the daily run"
+
+
+def test_backfill_publishes_only_latest_state_never_green_or_dashboard() -> None:
+    text = "\n".join(s.get("run", "") for _, s in _steps(BACKFILL))
+    assert "radar_state_green" not in text
+    assert "git push" not in text and "refs/heads/data" not in text
+    upload = _step(BACKFILL, "Publish state")["run"]
+    assert "out/radar_state.tar.gz out/state_manifest.json" in upload and "--clobber" in upload
+    restore = _step(BACKFILL, "Restore state")["run"]
+    assert "-p radar_state.tar.gz" in restore and "verify" in restore
+    pack = _step(BACKFILL, "Verify and pack")["run"]
+    assert '--baseline "$RUNNER_TEMP/restored_manifest.json"' in pack and "--checkpoint" in pack
+
+
+@pytest.mark.parametrize("flag, expect", [("true", (0, "done=true")), ("false", (0, "done=false")),
+                                          ("garbage", (1, "")), (None, (1, ""))])
+def test_backfill_check_step_parses_done(tmp_path: Path, flag: str | None, expect: tuple) -> None:
+    fake = ('echo "backfill query=x done=y"; echo "backfill_done=' + flag + '"') if flag else "exit 3"
+    rc, out, _ = _run_backfill_step(tmp_path, "Backfill already done?", {}, (
+        ('python -m ingestion.news_gdelt --check-backfill --backfill-since "$BACKFILL_SINCE"', fake),))
+    assert (rc, out.strip()) == expect  # a crashing check (even behind `| tee`) is an error, not "false"
+
+
+@pytest.mark.parametrize("value, ok", [("50", True), ("1", True), ("55", True), ("12.5", True), ("0", False),
+                                       ("0.5", False), ("56", False), ("55.1", False), ("", False), ("-5", False),
+                                       ("5; touch pwned", False), ("$(touch pwned)", False), ("50\ntouch pwned", False),
+                                       ('5" ; touch pwned ; echo "', False)])
+def test_backfill_max_minutes_validated(tmp_path: Path, value: str, ok: bool) -> None:
+    step = _step(BACKFILL, "GDELT article backfill")
+    assert step["env"]["MAX_MINUTES"] == "${{ inputs.max_minutes || '50' }}"
+    rc, _, stdout = _run_backfill_step(tmp_path, "GDELT article backfill", {"MAX_MINUTES": value},
+                                       (("python -m ingestion.news_gdelt", "echo GDELT"),))
+    assert (rc == 0) is ok
+    assert ("GDELT" in stdout) is ok
+    assert not (tmp_path / "pwned").exists()
+
+
+@pytest.mark.parametrize("env, expect", [
+    (dict(PACK="success", SKIP="false"), "true"),
+    (dict(PACK="failure", SKIP="false"), "false"),   # verify failed: nothing published
+    (dict(PACK="", SKIP="false"), "false"),          # restore failed / already done: pack skipped
+    (dict(PACK="skipped", SKIP="false"), "false"),
+    (dict(PACK="success", SKIP="true"), "false"),
+])
+def test_backfill_decide(tmp_path: Path, env: dict[str, str], expect: str) -> None:
+    rc, out, _ = _run_backfill_step(tmp_path, "Decide what to publish", {"DONE": "false", "GDELT": "success", **env})
+    assert rc == 0 and out.strip() == f"publish_state={expect}"
+
+
+@pytest.mark.parametrize("env, expect_rc", [
+    (dict(DONE="true", GDELT="", PACK=""), 0),                  # self-stop: green no-op
+    (dict(DONE="false", GDELT="success", PACK="success"), 0),   # 429 / deadline = exit 0 = green
+    (dict(DONE="false", GDELT="failure", PACK="success"), 1),   # real error: red, state still published
+    (dict(DONE="false", GDELT="success", PACK="failure"), 1),   # verify failed: red, nothing published
+    (dict(DONE="", GDELT="", PACK=""), 1),                      # restore or check failed
+])
+def test_backfill_fail_step(tmp_path: Path, env: dict[str, str], expect_rc: int) -> None:
+    rc, _, _ = _run_backfill_step(tmp_path, "Fail the run", env)
+    assert rc == expect_rc
+
+
+def test_backfill_job_conditions() -> None:
+    gd = _step(BACKFILL, "GDELT article backfill")
+    assert gd["if"] == "steps.check.outputs.done == 'false'" and gd["continue-on-error"] is True
+    pack = _step(BACKFILL, "Verify and pack")
+    assert "always()" in pack["if"] and "steps.gdelt.outcome != 'skipped'" in pack["if"]
+    assert BACKFILL["jobs"]["publish"]["if"] == "always() && needs.backfill.outputs.publish_state == 'true'"
+    assert BACKFILL["jobs"]["publish"]["needs"] == "backfill"

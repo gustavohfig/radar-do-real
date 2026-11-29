@@ -1,0 +1,194 @@
+# Temporary GDELT article backfill down to 2024-01-01 (docs/automation.md, "Backfill do GDELT no Actions").
+#
+# backfill (token: contents read)  restore state -> already done? -> news_gdelt backfill (~50 min) -> pack + verify
+# publish  (token: contents write) radar_state.tar.gz + state_manifest.json -> release `data-latest` (nothing else)
+#
+# Rules:
+#   * same concurrency group as daily.yml: never overlaps the daily run nor races on the release; the next daily
+#     restores the state published here (bronze.news* only grew);
+#   * the green state (radar_state_green.tar.gz) and the dashboard (branch `data`) are NOT touched: this run
+#     does not rebuild dbt/ml/export, so it is not a "every step passed" state;
+#   * GDELT throttling (429) is exit 0; a real error makes the run red, and the state is still published when
+#     it verifies (bronze writes are per-window transactions: what was fetched is kept);
+#   * self-stopping: when the fetch log already reaches BACKFILL_SINCE for every query, the run is a quick
+#     no-op (no request, no publish). Then remove this file (docs/automation.md).
+name: backfill_gdelt
+
+on:
+  schedule:
+    # 03:41, 09:41 and 15:41 UTC every day: far from the daily run (22:17 UTC, Monday to Friday) even with a
+    # 60-minute run and GitHub's cron delays; off the hour on purpose.
+    - cron: "41 3,9,15 * * *"
+  workflow_dispatch:
+    inputs:
+      max_minutes:
+        description: "Prazo do backfill (minutos, 1 a 55)"
+        default: "50"
+      skip_publish:
+        description: "Rodar sem publicar o estado (teste)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: daily-pipeline
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  STATE_TAG: data-latest
+  BACKFILL_SINCE: "2024-01-01"
+  PYTHONUNBUFFERED: "1"
+  PYTHONIOENCODING: utf-8
+
+jobs:
+  backfill:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    outputs:
+      publish_state: ${{ steps.decide.outputs.publish_state }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false   # this job never pushes; the write token lives only in `publish`
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Restore state (release ${{ env.STATE_TAG }})
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/state"
+          if ! gh release download "$STATE_TAG" -R "$GITHUB_REPOSITORY" -p radar_state.tar.gz -D "$RUNNER_TEMP/state"; then
+            echo "::error::Estado ausente na release $STATE_TAG. Rode scripts/bootstrap_release.py (docs/automation.md)."
+            exit 1
+          fi
+          python scripts/state.py unpack "$RUNNER_TEMP/state/radar_state.tar.gz" \
+            --manifest-out "$RUNNER_TEMP/restored_manifest.json"
+          python scripts/state.py verify
+
+      - name: Backfill already done?
+        id: check
+        run: |
+          python -m ingestion.news_gdelt --check-backfill --backfill-since "$BACKFILL_SINCE" | tee "$RUNNER_TEMP/check.txt"
+          done=$(sed -n 's/^backfill_done=//p' "$RUNNER_TEMP/check.txt")
+          if [ "$done" != true ] && [ "$done" != false ]; then
+            echo "::error::saída inesperada do --check-backfill"
+            exit 1
+          fi
+          echo "done=$done" >> "$GITHUB_OUTPUT"
+          if [ "$done" = true ]; then
+            echo "::notice::Backfill do GDELT completo até $BACKFILL_SINCE: nada a fazer. Remova .github/workflows/backfill_gdelt.yml."
+          fi
+
+      - name: GDELT article backfill
+        id: gdelt
+        if: steps.check.outputs.done == 'false'
+        continue-on-error: true
+        env:
+          MAX_MINUTES: ${{ inputs.max_minutes || '50' }}   # free text from workflow_dispatch: validated below
+        run: |
+          if ! [[ "$MAX_MINUTES" =~ ^[0-9]+([.][0-9]+)?$ ]] \
+             || ! awk -v m="$MAX_MINUTES" 'BEGIN { exit !(m >= 1 && m <= 55) }'; then
+            echo "::error::max_minutes inválido (use um número de 1 a 55; o job tem timeout de 65 min)."
+            exit 1
+          fi
+          # exit 0 on throttling (429) or a spent budget; exit 1 only on a real error
+          python -m ingestion.news_gdelt --skip-timelines --backfill-since "$BACKFILL_SINCE" \
+            --max-minutes "$MAX_MINUTES"
+
+      - name: Verify and pack state
+        id: pack
+        if: always() && steps.gdelt.outcome != 'skipped'
+        continue-on-error: true
+        run: |
+          python -m ingestion.news_gdelt --check-backfill --backfill-since "$BACKFILL_SINCE"   # progress, in the log
+          mkdir -p "$RUNNER_TEMP/out"
+          python scripts/state.py pack --checkpoint --out "$RUNNER_TEMP/out/radar_state.tar.gz" \
+            --manifest-out "$RUNNER_TEMP/out/state_manifest.json"
+          python scripts/state.py verify --baseline "$RUNNER_TEMP/restored_manifest.json"
+
+      - name: Decide what to publish
+        id: decide
+        if: always()
+        env:
+          SKIP: ${{ inputs.skip_publish || false }}
+          DONE: ${{ steps.check.outputs.done }}
+          GDELT: ${{ steps.gdelt.outcome }}
+          PACK: ${{ steps.pack.outcome }}
+        run: |
+          state=false
+          [ "$PACK" = success ] && state=true
+          if [ "$SKIP" = true ]; then state=false; fi
+          echo "publish_state=$state" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Backfill do GDELT"
+            echo "| passo | resultado |"; echo "|---|---|"
+            echo "| já completo? | ${DONE:-erro} |"
+            echo "| backfill | ${GDELT:-skipped} |"
+            echo "| verificar e empacotar estado | ${PACK:-skipped} |"
+            echo ""
+            echo "publicar estado: **$state** | skip_publish: $SKIP"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload state artifact
+        if: always() && steps.pack.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: state
+          path: |
+            ${{ runner.temp }}/out/radar_state.tar.gz
+            ${{ runner.temp }}/out/state_manifest.json
+          retention-days: 3
+          compression-level: 0   # already gzip
+
+      - name: Upload debug (this run's GDELT bronze files)
+        if: always() && steps.gdelt.outcome != 'skipped'
+        uses: actions/upload-artifact@v7
+        with:
+          name: debug
+          path: data/bronze/news_gdelt/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Fail the run if the backfill or the state failed
+        if: always()
+        env:
+          DONE: ${{ steps.check.outputs.done }}
+          GDELT: ${{ steps.gdelt.outcome }}
+          PACK: ${{ steps.pack.outcome }}
+        run: |
+          if [ "$DONE" = true ]; then exit 0; fi
+          bad=""
+          for s in "gdelt=$GDELT" "pack=$PACK"; do
+            [ "${s#*=}" = success ] || bad="$bad ${s%%=*}(${s#*=})"
+          done
+          if [ -n "$bad" ]; then echo "::error::Passos com falha:$bad"; exit 1; fi
+
+  publish:
+    needs: backfill
+    if: always() && needs.backfill.outputs.publish_state == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: state
+          path: out
+
+      - name: Publish state to release ${{ env.STATE_TAG }} (radar_state.tar.gz only, not green)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "$STATE_TAG" out/radar_state.tar.gz out/state_manifest.json -R "$GITHUB_REPOSITORY" --clobber
+          echo "estado publicado (backfill do GDELT): $(du -h out/radar_state.tar.gz | cut -f1)" >> "$GITHUB_STEP_SUMMARY"
