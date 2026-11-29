@@ -238,6 +238,54 @@ def test_non_random_walk_baseline_is_named(monkeypatch, site: Path, tmp_path: Pa
     assert "foi **pior** que a referência simples “momentum 1d”" in summary and "cara ou coroa" not in summary
 
 
+def test_live_card_with_future_target_real_shape(monkeypatch, site: Path, tmp_path: Path) -> None:
+    """Live forecast, future target, using the real site_data/ when present (else the synthetic export).
+
+    site_data/ is gitignored, so in CI this falls back to the synthetic export (the same schema).
+    """
+    real = Path(APP).parents[1] / "site_data"
+    src = real if (real / "latest.json").exists() and (real / "meta.json").exists() else site
+    d = tmp_path / "live_future"
+    shutil.copytree(src, d)
+    latest = json.loads((d / "latest.json").read_text(encoding="utf-8"))
+    assert latest.get("horizons"), "template latest.json has no horizons"
+    for hk, h in latest["horizons"].items():
+        h["is_retroactive"] = False
+        h["target_date"] = "2099-01-02" if str(hk) == "1" else "2099-01-08"
+    (d / "latest.json").write_text(json.dumps(latest), encoding="utf-8")
+
+    at = _run(monkeypatch, d.as_uri())
+    assert not at.exception, [e.value for e in at.exception]
+    md = _md(at)
+    assert "previsão retroativa" not in md and "a data alvo já passou" not in md
+    assert "CAIRIA" not in md and "SUBIRIA" not in md
+    cards = [m.value for m in at.markdown if m.value.startswith("### O dólar")]
+    assert len(cards) == len(latest["horizons"])
+    assert all(("▼ CAI**]" in c) or ("▲ SOBE**]" in c) for c in cards)
+    assert "**O que ele diz hoje?**" in md and "**O que ele diz?**" not in md
+
+
+def test_update_time_text_matches_daily_cron() -> None:
+    """'a partir de ~19h35' in the app must follow the daily cron (UTC -> BRT) plus the run time (10-30 min)."""
+    import re as _re
+
+    root = Path(APP).parents[1]
+    wf = (root / ".github" / "workflows" / "daily.yml").read_text(encoding="utf-8")
+    crons = _re.findall(r"cron:\s*[\"']([^\"']+)[\"']", wf)
+    assert len(crons) == 1, crons
+    minute, hour, *_ = crons[0].split()
+    assert minute.isdigit() and hour.isdigit(), f"cron not a fixed time: {crons[0]}"
+    start_brt = (int(hour) - 3) % 24 * 60 + int(minute)  # BRT = UTC-3, no DST since 2019
+
+    app_src = Path(APP).read_text(encoding="utf-8")
+    times = _re.findall(r"a partir de (?:umas |~)?(\d{1,2})h(\d{2})", app_src)
+    assert times, "no 'a partir de HHhMM' text found in the app"
+    for hh, mm in times:
+        t = int(hh) * 60 + int(mm)
+        assert start_brt + 10 <= t <= start_brt + 30, (
+            f"app says {hh}h{mm}, cron {crons[0]} UTC starts at {start_brt // 60}h{start_brt % 60:02d} BRT")
+
+
 def test_accuracy_sentence_uses_test_majority(monkeypatch, site: Path, tmp_path: Path) -> None:
     def shares(bt: dict) -> None:
         bt["horizons"]["1"]["share_up_test"] = 0.4
