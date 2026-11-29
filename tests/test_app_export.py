@@ -313,3 +313,29 @@ def test_h1_created_after_target_ptax_is_not_live(tmp_path: Path) -> None:
     # as_of 26/11, target 27/11; created 27/11 21:57 BRT (2026-11-28 00:57 UTC), when PTAX 27/11 was already out
     flags = _retro_flags(tmp_path, [("2026-11-26", 1, "2026-11-28 00:57")])
     assert flags[("2026-11-26", 1)] is True
+
+
+def test_h5_deadline_is_next_business_day_13h(tmp_path: Path) -> None:
+    # as_of Fri 27/11 -> deadline Mon 30/11 13:00 BRT (16:00 UTC) for both horizons
+    flags = _retro_flags(tmp_path, [("2026-11-27", 5, "2026-11-30 15:59"), ("2026-11-27", 1, "2026-11-30 16:00")])
+    assert flags[("2026-11-27", 5)] is False
+    assert flags[("2026-11-27", 1)] is True
+
+
+# ---------------------------------------------------------------- Phase 10.1: optional driver weight
+
+def test_driver_weight_is_optional(tmp_path: Path) -> None:
+    """`weight` comes from payload.fatores[].peso_no_modelo; old payloads without it export null (schema v1)."""
+    drivers = json.dumps([{"feature": "vix", "valor": "28", "efeito": "queda"}])
+    old = pd.Series({"payload_json": json.dumps({"fatores": [{"feature": "vix", "rotulo": "VIX"}]}),
+                     "drivers_json": drivers})
+    new = pd.Series({"payload_json": json.dumps({"fatores": [{"feature": "vix", "rotulo": "VIX",
+                                                              "peso_no_modelo": "17%"}]}),
+                     "drivers_json": drivers})
+    assert ex._drivers(old)[0]["weight"] is None
+    assert ex._drivers(new)[0] == {"feature": "vix", "label": "VIX", "valor": "28", "efeito": "queda",
+                                   "weight": "17%"}
+    out = tmp_path / "out"
+    _run(_full_db(tmp_path / "w.duckdb"), out)
+    drv = _strict_json(out / "latest.json")["horizons"]["1"]["explanation"]["drivers"]
+    assert drv and all("weight" in d and d["weight"] is None for d in drv)

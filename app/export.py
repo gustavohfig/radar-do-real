@@ -190,12 +190,14 @@ def load_explanations(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
 def _drivers(expl: pd.Series) -> list[dict]:
     """Drivers with their lay label taken from the grounded payload."""
     payload = _loads(expl.get("payload_json"), {})
-    labels = {f.get("feature"): f.get("rotulo") for f in payload.get("fatores", []) if isinstance(f, dict)}
+    fatores = {f.get("feature"): f for f in payload.get("fatores", []) if isinstance(f, dict)}
     out = []
     for d in _loads(expl.get("drivers_json"), []):
         if isinstance(d, dict):
-            out.append({"feature": d.get("feature"), "label": labels.get(d.get("feature")) or d.get("feature"),
-                        "valor": d.get("valor"), "efeito": d.get("efeito")})
+            f = fatores.get(d.get("feature"), {})
+            out.append({"feature": d.get("feature"), "label": f.get("rotulo") or d.get("feature"),
+                        "valor": d.get("valor"), "efeito": d.get("efeito"),
+                        "weight": f.get("peso_no_modelo")})  # share of |SHAP| among the payload factors ("17%")
     return out
 
 

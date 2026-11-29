@@ -60,7 +60,7 @@ Se nenhuma linha daquele dia usar esse conjunto, vale a gravada por último (`cr
 | `explanation` | `null` ou o objeto abaixo |
 
 `explanation` (de `forecast.explanations`, mesma data e horizonte, preferindo o mesmo `model_version`):
-`headline`, `text`, `drivers` (`[{feature, label, valor, efeito}]`, em que `label` é o rótulo em PT-BR do payload
+`headline`, `text`, `drivers` (`[{feature, label, valor, efeito, weight}]`, em que `weight` é o `peso_no_modelo` do payload (ex.: "15%", ou null) e `label` é o rótulo em PT-BR do payload
 ancorado e `efeito` vale "alta" ou "queda"), `news_refs` (os `news_id` reais), `caveat` (aviso fixo de incerteza),
 `provider`, `model`, `grounded` (passou na validação), `fallback_used` (texto automático por template),
 `prompt_version`, `model_version` e `created_at_utc`.
@@ -140,10 +140,26 @@ quando as versões diferem.
   arquivo. O rodapé mostra a origem de cada arquivo.
 - Texto vindo do LLM ou do RSS é mostrado como texto literal: Markdown, LaTeX (`R$ … R$`) e HTML são escapados.
   Manchetes e links só aparecem em `st.dataframe`.
-- Seções: a previsão de hoje (h=1 e h=5, com selo e aviso), o gráfico da PTAX com as previsões (▲/▼ e
-  acertou/errou/aguardando), os acertos ao vivo (só previsões publicadas a tempo, com aviso de amostra pequena; as retroativas ficam à parte), "O modelo funciona?" (tabela do
-  backtest, AUC com IC95, LightGBM contra o melhor baseline com DM), as notícias com a qualidade do classificador
-  e "Como funciona" (diagrama e garantias contra vazamento).
+- Público-alvo: qualquer pessoa. O topo (`hero`) responde em três frases curtas "O que é isto?", "O que ele diz
+  hoje?" (▲ SOBE / ▼ CAI e a chance; se a data alvo já passou, vira "a previsão mais recente… dizia") e "Dá para
+  confiar?" (frase tirada do veredito e do `baseline_label` do melhor baseline no `backtest.json`, nunca
+  fixa no código; o random walk é chamado de "cara ou coroa"). Logo abaixo: o aviso "Não é
+  recomendação de investimento" e o expansor "Como ler este painel" (o que é 53%, por que ~50% é o esperado, ao
+  vivo × retroativa, atualização nos dias úteis a partir de ~19h35).
+- Direção sempre em palavra + seta + cor (laranja = sobe, azul = cai), nunca só cor. Acertou/errou usam verde ✔ e
+  vermelho ✘, também com ícone e palavra.
+- Seções: a previsão de hoje (cartão por horizonte com selos "previsão retroativa" e "a data alvo já passou", a
+  manchete da explicação com selo de verificação (texto longo num expansor) e os fatores em frases "puxou para cima/para baixo" com o peso; tabela técnica
+  num expansor), o gráfico da PTAX com as previsões, os acertos ao vivo (só previsões publicadas a tempo; com 0
+  resolvidas aparece um `st.info`, com 1 a 29 o aviso de amostra pequena; as retroativas ficam à parte), "O modelo
+  funciona?" (resumo em linguagem simples por horizonte, calculado do `backtest.json`, comparando a acurácia com
+  "chutar sempre a direção mais comum no período de teste" via `share_up_test`; tabelas, AUC com IC95 e
+  LightGBM contra o melhor baseline com DM num expansor), as notícias com a qualidade do classificador, "Como
+  funciona" e um glossário. Os termos técnicos têm tooltip (`help=`) com a mesma definição do glossário (`HELP`).
+- Tema: `app/.streamlit/config.toml`, ao lado do entrypoint. O Streamlit lê esse arquivo como config "do script"
+  qualquer que seja a pasta de onde o app roda (local ou Community Cloud, que roda da raiz do repo) e ele tem
+  prioridade sobre um `.streamlit/config.toml` na raiz. Define claro e escuro (o leitor escolhe no menu), fonte sem
+  serifa no texto e serifada nos títulos (Google Fonts) e as cores `orange`/`blue` usadas para sobe/cai.
 - Dependências só do painel: `app/requirements.txt` (streamlit, plotly, pandas, pyarrow). O Streamlit Cloud
   usa o arquivo que está na pasta do entrypoint antes do da raiz.
 

@@ -145,15 +145,21 @@ Para comparação, comprar e segurar dólar rendeu 7,6% a.a. (Sharpe 0,54) no pe
 
 ## O painel
 
-O painel (`app/streamlit_app.py`) tem seis seções:
+O painel (`app/streamlit_app.py`) foi escrito para quem não é da área. O topo responde em três frases o que é o
+projeto, o que ele prevê hoje (▲ sobe / ▼ cai, com a chance) e quanto confiar nele: no teste histórico, nada além de
+cara ou coroa. Logo abaixo ficam o aviso de que não é recomendação de investimento e o guia "Como ler este painel".
+Depois vêm as seções:
 
-1. A previsão de hoje para 1 e 5 dias úteis, com a probabilidade, a data alvo, a explicação do LLM, o selo de
-   verificação e o aviso de incerteza.
+1. A previsão de hoje para 1 e 5 dias úteis: direção em palavra, seta e cor, a chance, selos de previsão retroativa
+   ou de data alvo vencida, a explicação do LLM com o selo de verificação e os fatores em frases ("puxou para
+   cima/para baixo"). O detalhe técnico fica num expansor.
 2. A PTAX recente com as previsões marcadas (acertou, errou ou aguardando).
-3. O placar ao vivo: acertos e Brier contra a taxa base, com o aviso de que poucas previsões não provam nada.
-4. "O modelo funciona?": a tabela do backtest, a AUC com IC e o teste contra o melhor baseline.
+3. O placar ao vivo, que só conta previsões gravadas a tempo, com o aviso de que poucas previsões não provam nada.
+4. "O modelo funciona?": o resultado do backtest em linguagem simples. Tabelas, AUC com IC e teste contra o melhor
+   baseline ficam num expansor para leitores técnicos.
 5. As notícias classificadas pelo LLM e a qualidade do classificador no golden set.
 6. "Como funciona": o diagrama do pipeline e as garantias contra vazamento.
+7. Um glossário com uma linha para cada termo técnico, que também aparece nos ícones de ajuda (?) ao longo da página.
 
 Ele não acessa banco nem segredo. Lê os arquivos que o `app/export.py` publica na branch `data`. O schema e os
 passos de deploy estão em `app/README.md`.

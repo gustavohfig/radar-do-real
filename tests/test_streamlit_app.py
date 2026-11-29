@@ -154,3 +154,173 @@ def test_malicious_news_is_not_rendered_as_html(monkeypatch, site: Path, tmp_pat
     assert not at.exception
     for el in at.markdown:
         assert "onerror" not in el.value and "<script>" not in el.value
+
+
+# ---------------------------------------------------------------- Phase 10.1: lay-reader dashboard
+
+def _variant(site: Path, tmp_path: Path, name: str, latest=None, backtest=None, hist=None) -> Path:
+    """Copy of the synthetic site with latest.json / backtest.json / history.parquet edited in place."""
+    import pandas as pd
+
+    d = tmp_path / name
+    shutil.copytree(site, d)
+    for fname, fn in (("latest.json", latest), ("backtest.json", backtest)):
+        if fn:
+            obj = json.loads((d / fname).read_text(encoding="utf-8"))
+            fn(obj)
+            (d / fname).write_text(json.dumps(obj), encoding="utf-8")
+    if hist:
+        hist(pd.read_parquet(d / "history.parquet")).to_parquet(d / "history.parquet", index=False)
+    return d
+
+
+def _future_targets(obj: dict) -> None:
+    for h in obj["horizons"].values():
+        h["target_date"] = "2099-01-02"
+        h["is_retroactive"] = False
+
+
+def _md(at: AppTest) -> str:
+    return "\n".join(m.value for m in at.markdown)
+
+
+def test_hero_answers_the_three_questions(monkeypatch, site: Path) -> None:
+    at = _run(monkeypatch, site.as_uri())
+    assert not at.exception
+    md = _md(at)
+    assert "**O que é isto?**" in md
+    assert "**Dá para confiar?**" in md and "não foi melhor que cara ou coroa" in md
+    assert "Não é recomendação de investimento" in _texts(at)
+
+
+def test_expired_target_hero_uses_conditional_and_badges(monkeypatch, site: Path) -> None:
+    """Synthetic targets (Nov/2026) are in the past and the forecasts were saved after 13h of the next day."""
+    md = _md(_run(monkeypatch, site.as_uri()))
+    assert "CAIRIA" in md and "**O que ele diz?**" in md and "O que ele diz hoje?" not in md
+    assert "a data alvo já passou" in md
+    assert "previsão retroativa (não conta no placar)" in md
+
+
+def test_future_target_hero_says_today(monkeypatch, site: Path, tmp_path: Path) -> None:
+    d = _variant(site, tmp_path, "future", latest=_future_targets)
+    at = _run(monkeypatch, d.as_uri())
+    assert not at.exception
+    md = _md(at)
+    assert "**O que ele diz hoje?**" in md and "▼ CAI**]" in md and "CAIRIA" not in md
+    assert "a data alvo já passou" not in md and "previsão retroativa" not in md
+
+
+def test_trust_sentence_flips_when_a_verdict_is_better(monkeypatch, site: Path, tmp_path: Path) -> None:
+    def better(bt: dict) -> None:
+        bt["horizons"]["1"]["vs_best"]["log_loss"]["verdict"] = "melhor"
+
+    at = _run(monkeypatch, _variant(site, tmp_path, "better", backtest=better).as_uri())
+    assert not at.exception
+    md = _md(at)
+    assert "foi melhor que cara ou coroa em pelo menos um prazo" in md
+    assert "não foi melhor que cara ou coroa" not in md
+    assert "Não. O LightGBM não bate o random walk" not in md
+
+
+def test_non_random_walk_baseline_is_named(monkeypatch, site: Path, tmp_path: Path) -> None:
+    """When the best baseline is not the random walk, the lay text names it instead of 'cara ou coroa'."""
+    def momentum(bt: dict) -> None:
+        for h in bt["horizons"].values():
+            ll = h["vs_best"]["log_loss"]
+            ll.update(baseline="momentum_1d", baseline_label="(c) momentum 1d", verdict="pior")
+
+    at = _run(monkeypatch, _variant(site, tmp_path, "momentum", backtest=momentum).as_uri())
+    assert not at.exception
+    md = _md(at)
+    trust = next(m for m in md.splitlines() if m.startswith("**Dá para confiar?**"))
+    assert "a referência simples “momentum 1d”" in trust and "cara ou coroa" not in trust
+    summary = next(m for m in md.splitlines() if "Para amanhã" in m)
+    assert "foi **pior** que a referência simples “momentum 1d”" in summary and "cara ou coroa" not in summary
+
+
+def test_accuracy_sentence_uses_test_majority(monkeypatch, site: Path, tmp_path: Path) -> None:
+    def shares(bt: dict) -> None:
+        bt["horizons"]["1"]["share_up_test"] = 0.4
+
+    md = _md(_run(monkeypatch, _variant(site, tmp_path, "down_major", backtest=shares).as_uri()))
+    assert "chutar sempre “cai” acertaria 60,0%" in md
+
+
+def test_info_when_no_live_forecast_is_resolved(monkeypatch, site: Path, tmp_path: Path) -> None:
+    d = _variant(site, tmp_path, "nolive", hist=lambda df: df.assign(is_retroactive=True))
+    at = _run(monkeypatch, d.as_uri())
+    assert not at.exception
+    assert any("Ainda não há previsões ao vivo resolvidas" in i.value for i in at.info)
+    assert not any("só ilustrativo" in w.value for w in at.warning)
+    assert any(m.label == "Previsões ao vivo resolvidas" and m.value == "0 de 0" for m in at.metric)
+
+
+def test_small_live_sample_warns(monkeypatch, site: Path) -> None:
+    at = _run(monkeypatch, site.as_uri())  # one live resolved forecast (18/11, saved the same evening)
+    assert any("só ilustrativo" in w.value for w in at.warning)
+    assert any(m.label == "Previsões ao vivo resolvidas" and m.value.startswith("1 de") for m in at.metric)
+
+
+def test_factor_sentences_without_weight(monkeypatch, site: Path) -> None:
+    """Old site_data (data branch before 10.1) has no `weight`: sentences still render, without 'peso'."""
+    at = _run(monkeypatch, site.as_uri())
+    assert not at.exception
+    lines = [m.value for m in at.markdown if "puxou para" in m.value]
+    assert lines and "▼ puxou para baixo" in lines[0]
+    assert "peso" not in lines[0]
+
+
+def test_factor_sentences_with_weight(monkeypatch, site: Path, tmp_path: Path) -> None:
+    def weight(obj: dict) -> None:
+        obj["horizons"]["1"]["explanation"]["drivers"][0]["weight"] = "17%"
+
+    at = _run(monkeypatch, _variant(site, tmp_path, "weight", latest=weight).as_uri())
+    assert any("peso 17%" in m.value for m in at.markdown)
+
+
+def test_old_site_data_without_new_fields(monkeypatch, site: Path, tmp_path: Path) -> None:
+    """latest.json from before 10.1/10.0 fixes: no weight, is_retroactive, model_matches_backtest, feature_diff."""
+    def strip(obj: dict) -> None:
+        for h in obj["horizons"].values():
+            for k in ("is_retroactive", "model_matches_backtest", "feature_diff"):
+                h.pop(k, None)
+            for dr in h["explanation"]["drivers"] if h.get("explanation") else []:
+                dr.pop("weight", None)
+
+    d = _variant(site, tmp_path, "old", latest=strip,
+                 hist=lambda df: df.drop(columns=["is_retroactive", "live_deadline", "model_matches_backtest"]))
+    at = _run(monkeypatch, d.as_uri())
+    assert not at.exception, [e.value for e in at.exception]
+
+
+def test_chart_legend_text(monkeypatch, site: Path) -> None:
+    at = _run(monkeypatch, site.as_uri())
+    assert any("Contorno vazado = previsão retroativa (gravada depois da PTAX seguinte à data dos dados)"
+               in c.value for c in at.caption)
+
+
+def test_llm_text_is_escaped(monkeypatch, site: Path, tmp_path: Path) -> None:
+    """R$ ... R$ must not become LaTeX, and markdown/HTML from the LLM must stay literal."""
+    def evil(obj: dict) -> None:
+        e = obj["horizons"]["1"]["explanation"]
+        e["headline"] = "PTAX de R$ 5,74 vai a R$ 5,80"
+        e["text"] = "[clique](javascript:alert(1)) <b>x</b> **negrito**"
+
+    at = _run(monkeypatch, _variant(site, tmp_path, "evil", latest=evil).as_uri())
+    assert not at.exception
+    md = _md(at)
+    assert r"R\$ 5,74 vai a R\$ 5,80" in md
+    assert r"\[clique\]\(javascript" in md and r"\<b\>" in md
+
+
+def test_always_same_direction_accuracy_is_not_misstated(monkeypatch, site: Path, tmp_path: Path) -> None:
+    def shares(bt: dict) -> None:
+        h = bt["horizons"]["1"]
+        h["share_up_test"] = 0.6
+        for m in h["models"]:
+            if m["model"] == "random_walk":
+                m["accuracy"] = 0.4   # the fold-majority class happened to be 'down' most of the time
+
+    at = _run(monkeypatch, _variant(site, tmp_path, "shares", backtest=shares).as_uri())
+    # always guessing 'up' would hit 60%: the page must not tell a lay reader that a fixed guess gets 40%
+    assert "chutar sempre a mesma direção acertaria 40,0%" not in _md(at)

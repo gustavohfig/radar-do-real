@@ -1,0 +1,46 @@
+# Theme of the public dashboard. This file sits next to the entrypoint (app/streamlit_app.py), so Streamlit reads it
+# as the "script-level" config whatever the working directory is: locally (`streamlit run app/streamlit_app.py` from
+# the repo root) and on Streamlit Community Cloud (which runs the entrypoint from the repo root). Script-level config
+# overrides a root .streamlit/config.toml. Do not put secrets here; secrets go in the Cloud "Secrets" box.
+#
+# Editorial look: one accent (blue), warm neutral surfaces, serif headings. Up/down colours used by the app:
+# orange = dollar goes up (▲ SOBE), blue = dollar goes down (▼ CAI); always shown with the arrow and the word.
+
+[theme]
+font = "'Source Sans 3':https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;600;700&display=swap"
+headingFont = "'Source Serif 4':https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,600;8..60,700&display=swap"
+baseFontSize = 16
+baseRadius = "8px"
+headingFontWeights = [700, 600, 600, 600, 600, 600]
+showWidgetBorder = true
+linkUnderline = true
+
+[theme.light]
+primaryColor = "#2a78d6"
+linkColor = "#1f5fae"
+backgroundColor = "#fbfaf7"
+secondaryBackgroundColor = "#f1efe9"
+textColor = "#1d1c1a"
+borderColor = "#e2dfd6"
+grayColor = "#6b6a66"
+blueColor = "#2a78d6"
+orangeColor = "#c4620e"
+greenColor = "#1f8a4c"
+redColor = "#d03b3b"
+dataframeBorderColor = "#e2dfd6"
+dataframeHeaderBackgroundColor = "#f1efe9"
+
+[theme.dark]
+primaryColor = "#5b9ae6"
+linkColor = "#8fbaf0"
+backgroundColor = "#141413"
+secondaryBackgroundColor = "#1f1e1c"
+textColor = "#ecebe6"
+borderColor = "#33322e"
+grayColor = "#a3a29c"
+blueColor = "#5b9ae6"
+orangeColor = "#e8893a"
+greenColor = "#3fb873"
+redColor = "#ef6b6b"
+dataframeBorderColor = "#33322e"
+dataframeHeaderBackgroundColor = "#1f1e1c"
