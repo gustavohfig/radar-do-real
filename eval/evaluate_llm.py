@@ -166,6 +166,7 @@ def join(golden: list[dict[str, str]], labels: list[Any]) -> list[dict[str, Any]
         rows.append({**g, "pred_relevance": lb.label.relevance, "pred_direction_brl": lb.label.direction_brl,
                      "pred_confidence": lb.label.confidence, "pred_topic": lb.label.topic,
                      "pred_horizon": lb.label.horizon, "pred_rationale": lb.label.rationale,
+                     "pred_is_market_recap": getattr(lb.label, "is_market_recap", None),  # v2+; None in v1
                      "pred_numbers_grounded": lb.numbers_grounded, "pred_from_cache": lb.from_cache})
     return rows
 

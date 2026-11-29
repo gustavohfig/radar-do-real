@@ -42,3 +42,25 @@ def test_golden_set_is_well_formed():
         assert (r["horizon"] == "") == (r["relevance_bin"] == "baixa")  # irrelevant <=> no horizon
         if r["relevance_bin"] == "baixa":
             assert r["direction_brl"] == "neutro"
+
+
+def test_join_keeps_is_market_recap_and_tolerates_v1_labels():
+    """join() carries the v2 field `is_market_recap` (None for v1 labels without it) and skips unlabeled items."""
+    from types import SimpleNamespace as NS
+    base = dict(relevance=0.8, direction_brl="neutro", confidence=0.9, topic="cambio", horizon="curto",
+                rationale="r")
+    v2 = NS(news_id="a", label=NS(**base, is_market_recap=True), numbers_grounded=True, from_cache=True)
+    v1 = NS(news_id="b", label=NS(**base), numbers_grounded=True, from_cache=False)
+    golden = [{"news_id": "a", "title": "x"}, {"news_id": "b", "title": "y"}, {"news_id": "c", "title": "z"}]
+    rows = ev.join(golden, [v2, v1])
+    assert [r["news_id"] for r in rows] == ["a", "b"]
+    assert [r["pred_is_market_recap"] for r in rows] == [True, None]
+    assert rows[0]["pred_direction_brl"] == "neutro" and rows[0]["title"] == "x"
+
+
+def test_eval_outputs_have_no_secrets():
+    """The committed eval reports never carry an API key (Gemini keys start with 'AIza') or a key parameter."""
+    import re
+    for f in sorted((PROJECT_ROOT / "eval" / "results").glob("llm_eval_*.*")):
+        text = f.read_text(encoding="utf-8")
+        assert not re.search(r"AIza[0-9A-Za-z_\-]{20,}|api_?key=|x-goog-api-key", text, re.IGNORECASE), f.name
