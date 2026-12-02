@@ -33,7 +33,7 @@ Fase 6.1 (revisão da Fase 6; nenhuma afeta a rotina diária):
 - Filtros na ingestão de notícias (homônimos de Powell, CDS-PP, obituários).
 - `requirements-dev.txt`: remover `colorama` e `packaging`, que agora estão no `requirements.txt`.
 
-Fase 4.1: resolvida (5ef6e65). Sobra: backfill de artigos do GDELT só cobre set–nov/2026 (628 notícias) por causa do 429; chegar a 2024 exige ~20 execuções. **Em andamento no GitHub Actions**: `.github/workflows/backfill_gdelt.yml` (03:41, 09:41 e 15:41 UTC, 50 min cada, mesmo grupo de concorrência do `daily`, publica só o `radar_state.tar.gz`). Ele vira no-op quando `news_gdelt --check-backfill --backfill-since 2024-01-01` diz `backfill_done=true`; aí remover o workflow (`docs/automation.md`). Os artigos antigos ficam sem rótulo do LLM até um `classify_news --since 2024-01-01`.
+Fase 4.1: resolvida (5ef6e65). Sobra: backfill de artigos do GDELT só cobre set–nov/2026 (628 notícias) por causa do 429; chegar a 2024 exige ~20 execuções. **Em andamento no GitHub Actions**: `.github/workflows/backfill_gdelt.yml` (16:41 e 19:41 UTC, 50 min cada, mesmo grupo de concorrência do `daily`, publica só o `radar_state.tar.gz`; um portão (`scripts/backfill_gate.py`, que reaproveita o `daily_gate`) pula a execução quando o painel ainda deve uma previsão, para não disputar a fila com as reservas do `daily`). Ele vira no-op quando `news_gdelt --check-backfill --backfill-since 2024-01-01` diz `backfill_done=true`; aí remover o workflow (`docs/automation.md`). Os artigos antigos ficam sem rótulo do LLM até um `classify_news --since 2024-01-01`.
 
 Fase 5 (limitações conhecidas, ver `dbt/README.md`):
 - VIX, Brent e 10 anos vêm do Yahoo (D-1); Brent `BZ=F` só desde 2007-07-30 (`is_complete` 2007 = 41,4%) e sem ajuste de rolagem.

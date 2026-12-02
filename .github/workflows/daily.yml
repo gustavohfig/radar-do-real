@@ -19,6 +19,12 @@ on:
     # still the same BRT date (fred_first_seen counts the BRT day of the download). Off the hour on purpose:
     # GitHub delays crons at :00.
     - cron: "17 22 * * 1-5"
+    # BACKUP crons (GitHub has delayed the primary by 12-19 h): 22:17, 01:17, 04:17, 07:17 and 10:17 BRT, so the
+    # forecast with data of D still comes out before the PTAX of D+1 (13:00 BRT = 16:00 UTC) and counts as live.
+    # After 00:00 UTC the UTC weekday is one ahead of the BRT one, so Tue-Sat (= Mon-Fri evenings in Brasilia).
+    # The `gate` job turns a backup run into a no-op when the dashboard already has the forecast for the newest
+    # PTAX (scripts/daily_gate.py). Keep PRIMARY_CRON below equal to the primary cron string.
+    - cron: "17 1,4,7,10,13 * * 2-6"
   workflow_dispatch:
     inputs:
       skip_publish:
@@ -43,12 +49,36 @@ permissions:
 
 env:
   STATE_TAG: data-latest
+  PRIMARY_CRON: "17 22 * * 1-5"   # must match the first cron above (the gate always runs it in full)
   PYTHONUNBUFFERED: "1"
   PYTHONIOENCODING: utf-8
   LLM_FALLBACK_OLLAMA: "false"   # no Ollama on the runner
 
 jobs:
+  gate:
+    # Cheap no-op check for the backup crons: ~10 s, no checkout of the state, no secrets.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/daily_gate.py
+          sparse-checkout-cone-mode: false
+
+      - name: Is there a forecast to make?
+        id: gate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_SCHEDULE: ${{ github.event.schedule }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/daily_gate.py
+
   pipeline:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     outputs:

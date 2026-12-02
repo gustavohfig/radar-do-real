@@ -266,25 +266,16 @@ def test_live_card_with_future_target_real_shape(monkeypatch, site: Path, tmp_pa
 
 
 def test_update_time_text_matches_daily_cron() -> None:
-    """'a partir de ~19h35' in the app must follow the daily cron (UTC -> BRT) plus the run time (10-30 min)."""
+    """GitHub delays crons by hours (backup crons exist for that): the app must not promise a fixed update time,
+    and must say that runs can be late."""
     import re as _re
 
-    root = Path(APP).parents[1]
-    wf = (root / ".github" / "workflows" / "daily.yml").read_text(encoding="utf-8")
-    crons = _re.findall(r"cron:\s*[\"']([^\"']+)[\"']", wf)
-    assert len(crons) == 1, crons
-    minute, hour, *_ = crons[0].split()
-    assert minute.isdigit() and hour.isdigit(), f"cron not a fixed time: {crons[0]}"
-    start_brt = (int(hour) - 3) % 24 * 60 + int(minute)  # BRT = UTC-3, no DST since 2019
-
     app_src = Path(APP).read_text(encoding="utf-8")
-    times = _re.findall(r"a partir de (?:umas |~)?(\d{1,2})h(\d{2})", app_src)
-    assert times, "no 'a partir de HHhMM' text found in the app"
-    for hh, mm in times:
-        t = int(hh) * 60 + int(mm)
-        assert start_brt + 10 <= t <= start_brt + 30, (
-            f"app says {hh}h{mm}, cron {crons[0]} UTC starts at {start_brt // 60}h{start_brt % 60:02d} BRT")
-
+    assert not _re.search(r"a partir de (?:umas |~)?\d{1,2}h\d{2}", app_src), "fixed update time promised"
+    assert not _re.search(r"\d{1,2}h\d{2}", app_src), "an hour:minute promise is back in the app text"
+    assert app_src.count("atrasa") >= 2  # 'Como ler este painel' and the footer mention the delay
+    wf = (Path(APP).parents[1] / ".github" / "workflows" / "daily.yml").read_text(encoding="utf-8")
+    assert len(_re.findall(r"cron:\s*[\"']([^\"']+)[\"']", wf)) >= 2  # primary + backups behind that text
 
 def test_accuracy_sentence_uses_test_majority(monkeypatch, site: Path, tmp_path: Path) -> None:
     def shares(bt: dict) -> None:

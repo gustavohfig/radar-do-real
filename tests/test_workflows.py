@@ -118,7 +118,9 @@ def test_only_publish_job_pushes_and_only_to_data_branch() -> None:
 
 
 def test_schedule_concurrency_and_timeouts() -> None:
-    assert DAILY["on"]["schedule"] == [{"cron": "17 22 * * 1-5"}]
+    # primary (always runs: fred_first_seen needs the weekday download) + backups gated by scripts/daily_gate.py
+    assert DAILY["on"]["schedule"] == [{"cron": "17 22 * * 1-5"}, {"cron": "17 1,4,7,10,13 * * 2-6"}]
+    assert DAILY["env"]["PRIMARY_CRON"] == DAILY["on"]["schedule"][0]["cron"]
     assert DAILY["concurrency"] == {"group": "daily-pipeline", "cancel-in-progress": False}
     assert all("timeout-minutes" in j for j in DAILY["jobs"].values())
     assert "timeout-minutes" in CI["jobs"]["test"]
@@ -323,15 +325,20 @@ def _run_backfill_step(tmp_path: Path, name: str, env: dict[str, str], replace: 
 
 
 def test_backfill_shares_the_daily_concurrency_group() -> None:
-    assert BACKFILL["concurrency"] == DAILY["concurrency"] == {"group": "daily-pipeline",
-                                                               "cancel-in-progress": False}
+    """Job-level group with the same name as daily.yml's workflow-level group; the gate stays outside it."""
+    assert "concurrency" not in BACKFILL
+    jobs = BACKFILL["jobs"]
+    for job in ("backfill", "publish"):
+        assert jobs[job]["concurrency"] == DAILY["concurrency"] == {"group": "daily-pipeline",
+                                                                     "cancel-in-progress": False}
+    assert "concurrency" not in jobs["gate"]
 
 
 def test_backfill_security_parity_with_daily() -> None:
     assert BACKFILL["permissions"] == {"contents": "read"}
     jobs = BACKFILL["jobs"]
-    assert set(jobs) == {"backfill", "publish"}
-    assert "permissions" not in jobs["backfill"]
+    assert set(jobs) == {"gate", "backfill", "publish"}
+    assert "permissions" not in jobs["backfill"] and "permissions" not in jobs["gate"]
     assert jobs["publish"]["permissions"] == {"contents": "write"}
     checkout = next(s for s in jobs["backfill"]["steps"] if s.get("uses", "").startswith("actions/checkout"))
     assert checkout["with"]["persist-credentials"] is False
@@ -344,14 +351,20 @@ def test_backfill_security_parity_with_daily() -> None:
 
 
 def test_backfill_schedule_far_from_daily() -> None:
+    """Backfill starts after the last daily backup has finished and after 16:00 UTC (PTAX of the day), and its
+    worst case (backfill + publish timeouts) ends before the primary daily at 22:17 UTC."""
     (cron,) = BACKFILL["on"]["schedule"]
     minute, hours, *_ = cron["cron"].split()
     starts = [int(h) * 60 + int(minute) for h in hours.split(",")]
-    daily = 22 * 60 + 17
-    worst_end = 65 + 10 + 60  # backfill + publish timeouts + 1 h cron delay
+    primary = DAILY["on"]["schedule"][0]["cron"].split()
+    daily = int(primary[1]) * 60 + int(primary[0])
+    bm, bhs, *_ = DAILY["on"]["schedule"][1]["cron"].split()
+    last_backup_end = max(int(h) for h in bhs.split(",")) * 60 + int(bm)         + DAILY["jobs"]["pipeline"]["timeout-minutes"] + DAILY["jobs"]["publish"]["timeout-minutes"]
+    assert last_backup_end <= 16 * 60, "last daily backup may still run when the PTAX of the day is out"
+    worst = BACKFILL["jobs"]["backfill"]["timeout-minutes"] + BACKFILL["jobs"]["publish"]["timeout-minutes"]
     for s in starts:
-        gap = (daily - s) % (24 * 60)
-        assert gap >= worst_end + 60, f"backfill at {s // 60:02d}:{s % 60:02d} UTC too close to the daily run"
+        assert s >= max(16 * 60, last_backup_end), f"backfill at {s // 60:02d}:{s % 60:02d} UTC overlaps backups"
+        assert s + worst + 60 <= daily, f"backfill at {s // 60:02d}:{s % 60:02d} UTC too close to the daily run"
 
 
 def test_backfill_publishes_only_latest_state_never_green_or_dashboard() -> None:

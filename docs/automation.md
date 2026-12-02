@@ -1,10 +1,10 @@
 # Automação diária (Fase 9)
 
-A rotina roda no GitHub Actions (`.github/workflows/daily.yml`), de segunda a sexta. Ela coleta os dados do dia, reconstrói o silver e o gold, classifica as notícias novas, gera a previsão de 1 e 5 dias úteis com a explicação, exporta os dados do painel e guarda o estado para a execução seguinte. O `ci.yml` roda os testes de unidade e o `dbt parse` a cada push ou PR na `main`.
+A rotina roda no GitHub Actions (`.github/workflows/daily.yml`), nas noites de segunda a sexta (horário de Brasília). Ela coleta os dados do dia, reconstrói o silver e o gold, classifica as notícias novas, gera a previsão de 1 e 5 dias úteis com a explicação, exporta os dados do painel e guarda o estado para a execução seguinte. O `ci.yml` roda os testes de unidade e o `dbt parse` a cada push ou PR na `main`.
 
 ## Horário
 
-`cron: "17 22 * * 1-5"`: **22:17 UTC = 19:17 de Brasília**, segunda a sexta (o Brasil não tem horário de verão desde 2019).
+Cron principal `"17 22 * * 1-5"`: **22:17 UTC = 19:17 de Brasília**, segunda a sexta (o Brasil não tem horário de verão desde 2019). Há também crons de reserva pela madrugada, que só trabalham se faltar a previsão (ver "Execuções de reserva").
 
 | evento | horário (UTC) | por que importa |
 |---|---|---|
@@ -20,7 +20,44 @@ Por que esse horário:
 - O minuto 17 é proposital: o GitHub atrasa os crons marcados na hora cheia (às vezes 30 min ou mais). Mesmo com 1 hora de atraso e 30 min de execução, a rotina termina bem antes da meia-noite BRT.
 - Em feriado brasileiro não há PTAX nova: o gold não ganha linha e o `ml.daily` é idempotente (não grava nada novo). A rotina roda mesmo assim, porque os dados dos EUA e as notícias continuam saindo.
 
+### Execuções de reserva (o GitHub atrasa o cron)
+
+O GitHub não garante o horário do `schedule`. Em 30/11/2026 o cron das 22:17 UTC só começou às 10:56 UTC do dia seguinte (+12h39). Em 01/12 começou às 17:28 UTC de 02/12 (~+19 h): a PTAX de 02/12 já tinha saído, a execução gerou `as_of = 02/12` e a previsão com dados de 01/12 **nunca foi feita** (buraco no painel). Atraso de várias horas é do lado do GitHub: os crons do backfill também atrasaram, sem disputa de `concurrency`.
+
+Para a previsão de D sair a tempo de contar como **ao vivo** (antes da PTAX de D+1, 13:00 BRT = 16:00 UTC), o `daily.yml` tem dois crons:
+
+| cron | horários | o que faz |
+|---|---|---|
+| `17 22 * * 1-5` (principal, igual a `PRIMARY_CRON` no `env`) | 19:17 BRT, seg–sex | sempre roda a rotina inteira, como antes (inclusive em feriado: é o download diário que o `fred_first_seen` usa) |
+| `17 1,4,7,10,13 * * 2-6` (reserva) | 22:17, 01:17, 04:17, 07:17 e 10:17 BRT | depois da meia-noite UTC o dia da semana UTC é um à frente do BRT, por isso ter–sáb = noites de seg–sex em Brasília. O de 13:17 UTC é a última chance: ~20 min de execução terminam antes das 16:00 UTC |
+
+O job `gate` (`scripts/daily_gate.py`, só biblioteca padrão, ~10 s, sem estado e sem segredo) decide antes de tudo:
+
+- `workflow_dispatch` ou cron principal: roda sempre;
+- cron de reserva: **pula** (os jobs `pipeline` e `publish` ficam `skipped`) quando o `as_of_date` do `site_data/latest.json` publicado na branch `data` já é ≥ a data da PTAX mais recente no SGS (série 1, a mesma fonte do gold). A branch `data` só anda em execução verde, então "publicado" quer dizer "feito por uma execução em que todos os passos obrigatórios passaram". O `latest.json` é lido pela API de conteúdo do GitHub (sem o cache do raw);
+- qualquer falha de consulta (BCB fora, WAF, API do GitHub, arquivo ausente): **roda** (falha aberta: uma execução a mais é barata e idempotente; uma previsão perdida não volta).
+
+Assim a reserva também serve de nova tentativa quando a execução principal fica vermelha antes de publicar o painel (dbt, `ml.daily` ou export com falha).
+
+**Idempotência de uma execução repetida para o mesmo `as_of`** (verificada em 02/12/2026 rodando `ml.daily --provider template` duas vezes numa cópia do banco: 0 previsões novas, 0 desfechos novos, explicações "já existe (mesmo payload)", 0 chamadas ao LLM):
+
+- `ml.daily`: `INSERT OR IGNORE` na chave `(as_of_date, horizon, model_version)`; desfechos também `INSERT OR IGNORE`. A explicação só é refeita se o `payload_sha` mudou, se a anterior foi template por falha do provedor (quota, rede) ou se o prompt mudou;
+- `classify_news`: só manda ao Gemini notícias ainda sem rótulo nesta `prompt_version`;
+- `app.export`: gravação byte a byte idêntica quando o conteúdo não muda; o `publish` não empurra a branch `data` se a árvore for a mesma;
+- **o que não é idempotente**: se o histórico do gold mudar entre duas execuções (revisão do Yahoo ou do FRED, mudança no dbt), o `train_data_sha` muda e entra **outra** `model_version` para o mesmo `as_of` (no banco local, 26/11 tem 3 versões por horizonte), com nova explicação (até 2 chamadas ao Gemini). O portão evita isso nas reservas, porque elas só rodam quando falta a previsão;
+- o estado (~56 MB) é publicado de novo em toda execução que roda por inteiro, mesmo sem mudança. Com o portão, só quando há trabalho de verdade.
+
+Custo de uma reserva que pula: um job de ~10 s, 1 GET no BCB e 1 na API do GitHub. Custo de uma reserva que roda: igual ao da execução principal (15–20 min de runner, grátis em repositório público; 0 a 4 chamadas ao Gemini; ~56 MB de upload do estado).
+
+Alternativas descartadas:
+
+- **Serviço de cron externo grátis chamando `workflow_dispatch`**: o `workflow_dispatch` começa na hora, mas exige um token pessoal (PAT) com permissão de Actions guardado fora do GitHub, num serviço de terceiro. É um segredo com poder de escrita no repo fora do nosso controle.
+- **Auto-disparo (`repository_dispatch` ou `workflow_dispatch` pelo `GITHUB_TOKEN`)**: é permitido, mas alguém precisa estar rodando para disparar. A cadeia "a execução dispara a próxima" depende de um job esperando horas (desperdício e limite de 6 h por job) ou do próprio cron atrasado, que é o problema.
+- **Recuperar o dia perdido**: a reserva não recria uma previsão que já perdeu o prazo. Gerar `ml.daily --date D` depois seria retroativo (fora do placar) e exige garantir que o treino só use alvos conhecidos até D; fica como melhoria futura.
+
 ## Passos
+
+Job `gate` (token só de leitura, checkout esparso só do `scripts/daily_gate.py`): decide se a execução roda ou vira no-op (ver "Execuções de reserva"). O `pipeline` tem `needs: gate` e só roda com `run == 'true'`.
 
 Job `pipeline` (token só de leitura):
 
@@ -93,20 +130,23 @@ Os segredos entram só via `${{ secrets.* }}` no `env` do passo. O GitHub mascar
 
 ## Backfill do GDELT no Actions (temporário)
 
-O `.github/workflows/backfill_gdelt.yml` termina o backfill de artigos do GDELT até **2024-01-01** sem depender da máquina do dono. Em 28/11/2026 o bronze tinha artigos só de set–nov/2026. A ~14 respostas OK por hora (70–80% de 429), chegar a 2024 leva umas 20 execuções de 50 min, ou seja, cerca de uma semana com 3 execuções por dia.
+O `.github/workflows/backfill_gdelt.yml` termina o backfill de artigos do GDELT até **2024-01-01** sem depender da máquina do dono. Em 28/11/2026 o bronze tinha artigos só de set–nov/2026. A ~14 respostas OK por hora (70–80% de 429), chegar a 2024 leva umas 20 execuções de 50 min, ou seja, cerca de 10 dias com 2 execuções por dia.
 
 | item | como é |
 |---|---|
-| horário | `cron: "41 3,9,15 * * *"`: 03:41, 09:41 e 15:41 UTC todo dia, longe das 22:17 UTC do `daily` mesmo com 1 h de atraso do cron e 1 h de execução. Também roda por `workflow_dispatch` (`max_minutes`, validado com regex e entre 1 e 55; `skip_publish`) |
-| passos | restaurar o `radar_state.tar.gz` (igual ao `daily`) → `news_gdelt --check-backfill` → `news_gdelt --skip-timelines --backfill-since 2024-01-01 --max-minutes 50` → `state.py pack --checkpoint` + `verify --baseline` → job `publish` |
+| horário | `cron: "41 16,19 * * *"`: 16:41 e 19:41 UTC (13:41 e 16:41 BRT) todo dia. Fica depois da última reserva do `daily` (13:17 UTC) e do prazo da previsão ao vivo (PTAX do dia, 16:00 UTC), e uma execução de até 65 min termina por volta de 20:50, antes da principal (22:17 UTC). Também roda por `workflow_dispatch` (`max_minutes`, validado com regex e entre 1 e 55; `skip_publish`) |
+| portão | job `gate` (~10 s, fora do grupo de concorrência) com `scripts/backfill_gate.py`, que reaproveita o `decide()` e as consultas do `scripts/daily_gate.py` (sem alterá-lo). Em execução agendada, o backfill **não roda** quando o painel ainda não tem a previsão da PTAX mais recente **anterior a hoje** (BRT), ou seja, quando uma reserva do `daily` ainda teria trabalho. A PTAX de hoje fica de fora de propósito, porque a previsão dela só sai às 22:17. Sem isso, o backfill nunca rodaria em dia útil. Falha de consulta (BCB ou GitHub) também faz o backfill ceder a vez, já que o `daily_gate` falha aberto ("roda"). `workflow_dispatch` sempre passa |
+| passos | portão → restaurar o `radar_state.tar.gz` (igual ao `daily`) → `news_gdelt --check-backfill` → `news_gdelt --skip-timelines --backfill-since 2024-01-01 --max-minutes 50` → `state.py pack --checkpoint` + `verify --baseline` → job `publish` |
 | o que publica | **só** `radar_state.tar.gz` e `state_manifest.json` na `data-latest`. O `radar_state_green.tar.gz` e a branch `data` (painel) ficam como estão: essa execução não roda dbt, `ml.daily` nem export, então não é um estado "todos os passos passaram" |
 | o que o `daily` seguinte restaura | o `radar_state.tar.gz` publicado aqui: o mesmo banco, com mais linhas em `bronze.news`, `bronze.news_query_hit` e `bronze.news_fetch_log`. O incremental do `daily` continua do `max(window_end)` do log (o backfill também roda o incremental antes de andar para trás), e o `dbt build` do `daily` não depende de notícias |
-| concorrência | mesmo grupo `daily-pipeline`, com `cancel-in-progress: false`: as duas rotinas nunca rodam juntas nem disputam a release, e o `publish` faz parte da mesma execução (o `daily` só começa depois dele) |
+| concorrência | os jobs `backfill` e `publish` (não o `gate`) ficam no grupo `daily-pipeline`, no nível do job, com `cancel-in-progress: false`: nunca rodam junto com o `daily`. Como o grupo é por job, um `daily` pode entrar entre o `backfill` e o `publish`. Por isso o `publish` faz *compare-and-swap*: baixa o `state_manifest.json` da release e só publica se ele for igual ao manifesto restaurado pelo backfill. Se for diferente, quer dizer que um `daily` publicou no meio; aí o backfill não sobrescreve, deixa um aviso e a próxima execução refaz as janelas |
 | throttling × erro | 429 e prazo esgotado dão exit 0 (verde). Erro real do GDELT (query recusada, payload inválido, DuckDB) deixa a execução **vermelha**, mas o estado ainda é publicado se o `verify` passar: cada janela é uma transação, então o que foi baixado fica. `verify` reprovado = nada publicado |
 | segurança | token `contents: read` no job que fala com o GDELT, checkout com `persist-credentials: false`, `contents: write` só no `publish`, nenhum `${{ }}` dentro de `run:` (entradas vão por `env`), sem segredos (o GDELT não tem chave), as mesmas versões de actions do `daily` |
-| artefatos | `state` (3 dias) e `debug` (7 dias, só `data/bronze/news_gdelt/` da execução) |
+| artefatos | `state` e `restored-manifest` (3 dias) e `debug` (7 dias, só `data/bronze/news_gdelt/` da execução) |
 
-**Cuidado com o `workflow_dispatch`**: com `cancel-in-progress: false`, o GitHub guarda **uma** execução pendente por grupo. Se um backfill estiver rodando, o `daily` estiver na fila e outro backfill entrar na fila, o `daily` pendente é **cancelado**. Os crons deixam pelo menos 5 h de folga antes das 22:17. Só não dispare o backfill à mão entre ~21:00 e 23:30 UTC de dia útil.
+**Fila do grupo de concorrência**: com `cancel-in-progress: false`, o GitHub guarda **uma** execução pendente por grupo, e a mais nova cancela a pendente mais antiga. Por isso o portão fica fora do grupo: um backfill agendado nem entra na fila enquanto o painel estiver devendo uma previsão, e assim não pode cancelar uma reserva do `daily`. O que sobra:
+- um `publish` que entra na fila enquanto um `daily` roda e uma reserva já espera cancela essa reserva. É raro, porque com a previsão em dia a reserva é um no-op de segundos;
+- o `workflow_dispatch` pula o portão, então não dispare o backfill à mão entre ~21:00 e 23:30 UTC de dia útil, nem quando o painel estiver atrasado.
 
 **Rollback**: restaurar o `green` (`daily` com `restore_from=green`) descarta o backfill feito depois do último `green`. Não se perde nada de vez: o backfill retoma do `min(window_start)` do log e refaz essas janelas.
 

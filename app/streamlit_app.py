@@ -313,7 +313,9 @@ def hero(latest: dict | None, bt: dict | None) -> None:
             "- **Ao vivo × retroativa.** Uma previsão *ao vivo* foi gravada antes da PTAX que ela tenta prever "
             "(a cotação oficial sai por volta das 13h). Uma *retroativa* foi gravada depois disso, por exemplo ao "
             "testar a rotina: aparece à parte e não conta no placar.\n"
-            "- **Quando atualiza?** Nos dias úteis, a partir de umas 19h35 (horário de Brasília). A previsão usa os "
+            "- **Quando atualiza?** Nos dias úteis, normalmente à noite (horário de Brasília). O GitHub, que roda a "
+            "rotina de graça, às vezes atrasa várias horas; por isso há tentativas extras pela madrugada e no "
+            "começo da manhã, antes da cotação do dia seguinte. A previsão usa os "
             "dados até aquele dia e mira a PTAX do próximo dia útil (e a de 5 dias úteis depois).\n"
             "- **Os fatores** mostram o que mais empurrou a probabilidade para cima ou para baixo hoje. Eles "
             "explicam o palpite; não provam que o palpite está certo.\n"
@@ -795,7 +797,7 @@ def footer(d: Data) -> None:
                f"PTAX até {br_date(s.get('ptax_last_date'))} · gold até {br_date(s.get('gold_last_date'))} · "
                f"notícias carregadas em {s.get('news_loaded_at_utc') or '—'} · backtest de "
                f"{br_date(s.get('backtest_run_date'))}. Projeto de portfólio, não é recomendação de investimento. "
-               "Atualiza nos dias úteis a partir de ~19h35 (Brasília). "
+               "Atualiza nos dias úteis, normalmente à noite (Brasília); o GitHub às vezes atrasa. "
                "Código: [github.com/gustavohfig/radar-do-real](https://github.com/gustavohfig/radar-do-real).")
 
 

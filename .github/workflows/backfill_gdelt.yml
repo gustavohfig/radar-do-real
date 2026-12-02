@@ -1,11 +1,19 @@
 # Temporary GDELT article backfill down to 2024-01-01 (docs/automation.md, "Backfill do GDELT no Actions").
 #
+# gate     (no concurrency group)   is a daily forecast overdue? then the whole run is a no-op (scripts/backfill_gate.py)
 # backfill (token: contents read)  restore state -> already done? -> news_gdelt backfill (~50 min) -> pack + verify
-# publish  (token: contents write) radar_state.tar.gz + state_manifest.json -> release `data-latest` (nothing else)
+# publish  (token: contents write) radar_state.tar.gz + state_manifest.json -> release `data-latest` (nothing else),
+#                                  only if the release still holds the state this run restored
 #
 # Rules:
-#   * same concurrency group as daily.yml: never overlaps the daily run nor races on the release; the next daily
-#     restores the state published here (bronze.news* only grew);
+#   * backfill and publish are in daily.yml's concurrency group (job level): they never overlap the daily run;
+#     the next daily restores the state published here (bronze.news* only grew). The gate is OUTSIDE the group on
+#     purpose: the group keeps one pending run, and a newer pending run cancels the older one, so a backfill must
+#     not even queue while a daily/backup run may still need the slot. When the dashboard lacks an overdue
+#     forecast (what the backup crons are for), the gate says no and nothing queues;
+#   * if a daily run publishes between this run's restore and its publish (possible: the group is held per job),
+#     the publish job sees a different manifest on the release and does NOT overwrite it (the fetched windows
+#     are refetched by the next run);
 #   * the green state (radar_state_green.tar.gz) and the dashboard (branch `data`) are NOT touched: this run
 #     does not rebuild dbt/ml/export, so it is not a "every step passed" state;
 #   * GDELT throttling (429) is exit 0; a real error makes the run red, and the state is still published when
@@ -16,9 +24,10 @@ name: backfill_gdelt
 
 on:
   schedule:
-    # 03:41, 09:41 and 15:41 UTC every day: far from the daily run (22:17 UTC, Monday to Friday) even with a
-    # 60-minute run and GitHub's cron delays; off the hour on purpose.
-    - cron: "41 3,9,15 * * *"
+    # 16:41 and 19:41 UTC (13:41 and 16:41 BRT) every day: after the last backup cron of daily.yml (13:17 UTC)
+    # and after 16:00 UTC (PTAX of the day: from then on a late forecast no longer counts as live), and a 65-minute
+    # run ends by ~20:50 UTC, before the primary daily (22:17 UTC). Off the hour on purpose.
+    - cron: "41 16,19 * * *"
   workflow_dispatch:
     inputs:
       max_minutes:
@@ -28,10 +37,6 @@ on:
         description: "Rodar sem publicar o estado (teste)"
         type: boolean
         default: false
-
-concurrency:
-  group: daily-pipeline
-  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -43,7 +48,34 @@ env:
   PYTHONIOENCODING: utf-8
 
 jobs:
+  gate:
+    # ~10 s, no state, no secrets, no concurrency group (see the header).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/daily_gate.py
+            scripts/backfill_gate.py
+          sparse-checkout-cone-mode: false
+
+      - name: Is a daily forecast overdue?
+        id: gate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/backfill_gate.py
+
   backfill:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    concurrency:
+      group: daily-pipeline
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 65
     outputs:
@@ -150,6 +182,14 @@ jobs:
           retention-days: 3
           compression-level: 0   # already gzip
 
+      - name: Upload restored manifest (publish compares it with the release)
+        if: always() && steps.pack.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: restored-manifest
+          path: ${{ runner.temp }}/restored_manifest.json
+          retention-days: 3
+
       - name: Upload debug (this run's GDELT bronze files)
         if: always() && steps.gdelt.outcome != 'skipped'
         uses: actions/upload-artifact@v7
@@ -176,6 +216,9 @@ jobs:
   publish:
     needs: backfill
     if: always() && needs.backfill.outputs.publish_state == 'true'
+    concurrency:
+      group: daily-pipeline
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -186,9 +229,22 @@ jobs:
           name: state
           path: out
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: restored-manifest
+          path: base
+
       - name: Publish state to release ${{ env.STATE_TAG }} (radar_state.tar.gz only, not green)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # compare-and-swap: publish only over the state this run restored (a daily may have published since)
+          mkdir -p current
+          gh release download "$STATE_TAG" -R "$GITHUB_REPOSITORY" -p state_manifest.json -D current
+          if ! python3 -c 'import json, sys; a, b = (json.load(open(f, encoding="utf-8")) for f in sys.argv[1:]); sys.exit(a != b)'                current/state_manifest.json base/restored_manifest.json; then
+            echo "::warning::A release $STATE_TAG mudou desde o restore (um daily publicou): estado do backfill NÃO publicado; a próxima execução refaz essas janelas."
+            echo "estado NÃO publicado: release mudou desde o restore" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           gh release upload "$STATE_TAG" out/radar_state.tar.gz out/state_manifest.json -R "$GITHUB_REPOSITORY" --clobber
           echo "estado publicado (backfill do GDELT): $(du -h out/radar_state.tar.gz | cut -f1)" >> "$GITHUB_STEP_SUMMARY"

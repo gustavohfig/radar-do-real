@@ -145,7 +145,7 @@ quando as versões diferem.
   confiar?" (frase tirada do veredito e do `baseline_label` do melhor baseline no `backtest.json`, nunca
   fixa no código; o random walk é chamado de "cara ou coroa"). Logo abaixo: o aviso "Não é
   recomendação de investimento" e o expansor "Como ler este painel" (o que é 53%, por que ~50% é o esperado, ao
-  vivo × retroativa, atualização nos dias úteis a partir de ~19h35).
+  vivo × retroativa, atualização nos dias úteis, normalmente à noite, com o aviso de que o GitHub às vezes atrasa).
 - Direção sempre em palavra + seta + cor (laranja = sobe, azul = cai), nunca só cor. Acertou/errou usam verde ✔ e
   vermelho ✘, também com ícone e palavra.
 - Seções: a previsão de hoje (cartão por horizonte com selos "previsão retroativa" e "a data alvo já passou", a
