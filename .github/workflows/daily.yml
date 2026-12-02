@@ -78,7 +78,9 @@ jobs:
 
   pipeline:
     needs: gate
-    if: needs.gate.outputs.run == 'true'
+    # Fail open: only an explicit run=false from the gate skips the pipeline. If the gate job itself crashes
+    # (checkout, runner), its output is empty and the pipeline still runs, so the primary 22:17 run is never lost.
+    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     outputs:
@@ -304,12 +306,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GREEN: ${{ needs.pipeline.outputs.publish_green }}
         run: |
-          files="out/radar_state.tar.gz out/state_manifest.json"
+          # Archives first, state_manifest.json LAST (separate call): a manifest on the release always describes
+          # an archive that is already there. The backfill's compare-and-swap also checks the archive asset itself
+          # (id + updated_at), so a run that dies between the two uploads is never overwritten silently.
+          files="out/radar_state.tar.gz"
           if [ "$GREEN" = true ]; then
             cp out/radar_state.tar.gz out/radar_state_green.tar.gz
             files="$files out/radar_state_green.tar.gz"
           fi
           gh release upload "$STATE_TAG" $files -R "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$STATE_TAG" out/state_manifest.json -R "$GITHUB_REPOSITORY" --clobber
           echo "estado publicado (green=$GREEN): $(du -h out/radar_state.tar.gz | cut -f1)" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/download-artifact@v8

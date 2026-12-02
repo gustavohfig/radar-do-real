@@ -372,7 +372,17 @@ def test_backfill_publishes_only_latest_state_never_green_or_dashboard() -> None
     assert "radar_state_green" not in text
     assert "git push" not in text and "refs/heads/data" not in text
     upload = _step(BACKFILL, "Publish state")["run"]
-    assert "out/radar_state.tar.gz out/state_manifest.json" in upload and "--clobber" in upload
+    ups = [ln.strip() for ln in upload.splitlines() if ln.strip().startswith("gh release upload")]
+    assert len(ups) == 2 and all("--clobber" in u for u in ups)
+    assert "out/radar_state.tar.gz" in ups[0] and "state_manifest" not in ups[0]   # archive first
+    assert "out/state_manifest.json" in ups[1] and "radar_state" not in ups[1]     # manifest last, alone
+    daily = _step(DAILY, "Publish state")["run"]
+    dups = [ln.strip() for ln in daily.splitlines() if ln.strip().startswith("gh release upload")]
+    assert len(dups) == 2 and "$files" in dups[0] and "state_manifest" not in dups[0]
+    assert "out/state_manifest.json" in dups[1] and "radar_state" not in dups[1]
+    first = daily.index(dups[0])
+    assert daily.index('files="$files out/radar_state_green.tar.gz"') < first < daily.index(dups[1])
+    assert all("state_manifest" not in ln for ln in daily.splitlines() if ln.strip().startswith("files="))
     restore = _step(BACKFILL, "Restore state")["run"]
     assert "-p radar_state.tar.gz" in restore and "verify" in restore
     pack = _step(BACKFILL, "Verify and pack")["run"]

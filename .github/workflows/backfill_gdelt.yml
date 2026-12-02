@@ -12,8 +12,11 @@
 #     not even queue while a daily/backup run may still need the slot. When the dashboard lacks an overdue
 #     forecast (what the backup crons are for), the gate says no and nothing queues;
 #   * if a daily run publishes between this run's restore and its publish (possible: the group is held per job),
-#     the publish job sees a different manifest on the release and does NOT overwrite it (the fetched windows
-#     are refetched by the next run);
+#     the publish job does NOT overwrite it (the fetched windows are refetched by the next run). Compare-and-swap
+#     on TWO things recorded at restore time: the radar_state.tar.gz asset (id + updated_at; a --clobber upload
+#     creates a new asset) and the release's state_manifest.json. The archive check catches a daily that died
+#     between uploading the archive and the manifest (the manifest alone would look unchanged). Both publishers
+#     upload the archive first and the manifest last;
 #   * the green state (radar_state_green.tar.gz) and the dashboard (branch `data`) are NOT touched: this run
 #     does not rebuild dbt/ml/export, so it is not a "every step passed" state;
 #   * GDELT throttling (429) is exit 0; a real error makes the run red, and the state is still published when
@@ -98,11 +101,23 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p "$RUNNER_TEMP/state"
+          mkdir -p "$RUNNER_TEMP/state" "$RUNNER_TEMP/cas"
+          asset_id() {  # identity of the archive on the release: "<asset id> <updated_at>" (empty if missing)
+            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$STATE_TAG" \
+              --jq '.assets[] | select(.name == "radar_state.tar.gz") | "\(.id) \(.updated_at)"'
+          }
+          before=$(asset_id)
           if ! gh release download "$STATE_TAG" -R "$GITHUB_REPOSITORY" -p radar_state.tar.gz -D "$RUNNER_TEMP/state"; then
             echo "::error::Estado ausente na release $STATE_TAG. Rode scripts/bootstrap_release.py (docs/automation.md)."
             exit 1
           fi
+          gh release download "$STATE_TAG" -R "$GITHUB_REPOSITORY" -p state_manifest.json -D "$RUNNER_TEMP/cas"
+          after=$(asset_id)
+          if [ -z "$before" ] || [ "$before" != "$after" ]; then
+            echo "::error::O radar_state.tar.gz da release mudou durante o download ('$before' -> '$after')."
+            exit 1
+          fi
+          echo "$after" > "$RUNNER_TEMP/cas/restored_asset.txt"
           python scripts/state.py unpack "$RUNNER_TEMP/state/radar_state.tar.gz" \
             --manifest-out "$RUNNER_TEMP/restored_manifest.json"
           python scripts/state.py verify
@@ -182,12 +197,14 @@ jobs:
           retention-days: 3
           compression-level: 0   # already gzip
 
-      - name: Upload restored manifest (publish compares it with the release)
+      - name: Upload what was restored (publish compares it with the release)
         if: always() && steps.pack.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: restored-manifest
-          path: ${{ runner.temp }}/restored_manifest.json
+          path: |
+            ${{ runner.temp }}/cas/state_manifest.json
+            ${{ runner.temp }}/cas/restored_asset.txt
           retention-days: 3
 
       - name: Upload debug (this run's GDELT bronze files)
@@ -238,13 +255,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # compare-and-swap: publish only over the state this run restored (a daily may have published since)
+          # compare-and-swap: publish only over the state this run restored (a daily may have published since).
+          # Both must be unchanged since the restore: the archive asset (id + updated_at) and the release manifest.
           mkdir -p current
           gh release download "$STATE_TAG" -R "$GITHUB_REPOSITORY" -p state_manifest.json -D current
-          if ! python3 -c 'import json, sys; a, b = (json.load(open(f, encoding="utf-8")) for f in sys.argv[1:]); sys.exit(a != b)'                current/state_manifest.json base/restored_manifest.json; then
-            echo "::warning::A release $STATE_TAG mudou desde o restore (um daily publicou): estado do backfill NÃO publicado; a próxima execução refaz essas janelas."
+          now_asset=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$STATE_TAG" \
+            --jq '.assets[] | select(.name == "radar_state.tar.gz") | "\(.id) \(.updated_at)"')
+          same=true
+          if [ -z "$now_asset" ] || [ "$now_asset" != "$(cat base/restored_asset.txt)" ]; then same=false; fi
+          if ! python3 -c 'import json, sys; a, b = (json.load(open(f, encoding="utf-8")) for f in sys.argv[1:]); sys.exit(a != b)' \
+               current/state_manifest.json base/state_manifest.json; then same=false; fi
+          if [ "$same" != true ]; then
+            echo "::warning::A release $STATE_TAG mudou desde o restore (um daily publicou, talvez pela metade): estado do backfill NÃO publicado; a próxima execução refaz essas janelas."
             echo "estado NÃO publicado: release mudou desde o restore" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          gh release upload "$STATE_TAG" out/radar_state.tar.gz out/state_manifest.json -R "$GITHUB_REPOSITORY" --clobber
+          # archive first, manifest LAST (same protocol as daily.yml)
+          gh release upload "$STATE_TAG" out/radar_state.tar.gz -R "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$STATE_TAG" out/state_manifest.json -R "$GITHUB_REPOSITORY" --clobber
           echo "estado publicado (backfill do GDELT): $(du -h out/radar_state.tar.gz | cut -f1)" >> "$GITHUB_STEP_SUMMARY"

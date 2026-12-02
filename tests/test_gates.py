@@ -240,7 +240,44 @@ def test_gate_job_wiring(wf, script, nxt) -> None:
     run = next(s for s in gate["steps"] if s.get("id") == "gate")
     assert run["run"] == f"python3 {script}"
     assert "secrets." not in str(gate) and run["env"]["GH_TOKEN"] == "${{ github.token }}"
-    assert jobs[nxt]["needs"] == "gate" and jobs[nxt]["if"] == "needs.gate.outputs.run == 'true'"
+    assert jobs[nxt]["needs"] == "gate"
+    if wf is DAILY:   # fail open: only an explicit run=false skips (a crashed gate leaves the output empty)
+        assert jobs[nxt]["if"] == "${{ !cancelled() && needs.gate.outputs.run != 'false' }}"
+    else:             # the backfill yields: a crashed gate means no backfill
+        assert jobs[nxt]["if"] == "needs.gate.outputs.run == 'true'"
+
+
+def _eval_daily_pipeline_if(run_output: str, cancelled: bool = False) -> bool:
+    """Tiny evaluator for exactly the daily pipeline `if` (asserted verbatim first). It ignores needs.gate.result,
+    so a crashed gate (empty output) is treated like run=true."""
+    assert DAILY["jobs"]["pipeline"]["if"] == "${{ !cancelled() && needs.gate.outputs.run != 'false' }}"
+    return (not cancelled) and run_output != "false"
+
+
+@pytest.mark.parametrize("out, cancelled, runs", [
+    ("true", False, True), ("false", False, False),
+    ("", False, True),      # gate crashed (checkout/runner): the pipeline still runs
+    ("", True, False), ("true", True, False)])
+def test_daily_pipeline_runs_unless_gate_says_false(out, cancelled, runs) -> None:
+    assert _eval_daily_pipeline_if(out, cancelled) is runs
+
+
+def test_daily_publish_cannot_follow_a_skipped_or_failed_decide() -> None:
+    """state/green/site come only from the pipeline's `decide` step outputs: a skipped pipeline has empty outputs
+    (publish's `== 'true'` is false), and green/site require every core step to be `success`."""
+    pipe, pub = DAILY["jobs"]["pipeline"], DAILY["jobs"]["publish"]
+    assert pub["needs"] == "pipeline" and pub["if"] == "always() && needs.pipeline.outputs.publish_state == 'true'"
+    for k in ("publish_state", "publish_green", "publish_site"):
+        assert pipe["outputs"][k] == "${{ steps.decide.outputs.%s }}" % k
+    site_steps = [st for st in pub["steps"] if "site_data" in str(st.get("with", "")) or "branch data" in st.get(
+        "name", "")]
+    assert len(site_steps) == 2
+    assert all(st.get("if") == "needs.pipeline.outputs.publish_site == 'true'" for st in site_steps)
+    dec = _step(DAILY, "Decide what to publish")["run"]
+    assert "state=false; green=false; site=false" in dec
+    assert '[ "$PACK" = success ] && state=true' in dec
+    assert '[ "$CORE" = success ] && [ "$DBT" = success ] && [ "$ML" = success ]' in dec
+    assert '[ "$green" = true ] && [ -f site_data/meta.json ]' in dec
 
 
 def test_primary_cron_env_matches_first_cron() -> None:
@@ -269,83 +306,162 @@ def test_backup_crons_cover_mon_fri_evenings_before_next_ptax() -> None:
     assert covered == {1, 2, 3, 4, 5}
 
 
-# ---------------------------------------------------------------- CAS publish step (fake gh)
+# ---------------------------------------------------------------- CAS publish / restore (fake gh)
 
-def _cas(tmp_path: Path, release_manifest: dict | None, restored: dict, fail_download: bool = False):
+M1 = {"created_at_utc": "2026-12-01T23:00:00+00:00", "github_run_id": "1", "files": {"a": {"sha256": "x"}}}
+M2 = {**M1, "created_at_utc": "2026-12-02T01:30:00+00:00", "github_run_id": "2"}
+A1, A2 = "101 2026-12-01T23:05:00Z", "202 2026-12-02T01:35:00Z"
+
+_FAKE_GH = r"""#!/usr/bin/env bash
+echo "$*" >> "$FAKE_LOG"
+if [ "$1" = api ]; then           # archive identity: next line of FAKE_ASSETS per call (last one repeats)
+  n=$(cat "$FAKE_DIR/n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$FAKE_DIR/n"
+  total=$(wc -l < "$FAKE_ASSETS"); [ "$n" -gt "$total" ] && n=$total
+  sed -n "${n}p" "$FAKE_ASSETS"; exit 0
+fi
+if [ "$1 $2" = "release download" ]; then
+  [ -n "$FAKE_FAIL" ] && exit 1
+  d=.; p=; while [ $# -gt 0 ]; do [ "$1" = -D ] && d="$2"; [ "$1" = -p ] && p="$2"; shift; done
+  mkdir -p "$d"
+  if [ "$p" = state_manifest.json ]; then [ -f "$FAKE_MANIFEST" ] || exit 1; cp "$FAKE_MANIFEST" "$d/$p"
+  else echo tar > "$d/$p"; fi
+  exit 0
+fi
+if [ "$1 $2" = "release upload" ]; then echo "$*" >> "$FAKE_UPLOADS"; exit 0; fi
+exit 2
+"""
+
+
+def _run_with_fake_gh(tmp_path: Path, script: str, cwd: Path, assets: list[str], release_manifest: dict | None,
+                      fail_download: bool = False, extra_env: dict | None = None):
     bash = _bash()
     if not bash:
         pytest.skip("bash not available")
-    work = tmp_path / "w"
-    (work / "out").mkdir(parents=True)
-    (work / "base").mkdir()
-    (work / "out" / "radar_state.tar.gz").write_bytes(b"tar")
-    (work / "out" / "state_manifest.json").write_text("{}", encoding="utf-8")
-    (work / "base" / "restored_manifest.json").write_text(json.dumps(restored, indent=1), encoding="utf-8")
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "gh").write_text(_FAKE_GH, encoding="utf-8", newline="\n")
+    (tmp_path / "assets.txt").write_text("".join(a + "\n" for a in assets), encoding="utf-8", newline="\n")
     rel = tmp_path / "release_manifest.json"
     if release_manifest is not None:
         rel.write_text(json.dumps(release_manifest, indent=1), encoding="utf-8")
-    fake = tmp_path / "bin"
-    fake.mkdir()
     py = Path(sys.executable).as_posix()
-    (fake / "python3").write_text(f'#!/usr/bin/env bash\nexec "{py}" "$@"\n', encoding="utf-8", newline="\n")
-    (fake / "gh").write_text(
-        "#!/usr/bin/env bash\n"
-        'echo "$*" >> "$FAKE_LOG"\n'
-        'if [ "$1 $2" = "release download" ]; then\n'
-        '  [ -n "$FAKE_FAIL" ] && exit 1\n'
-        '  [ -f "$FAKE_MANIFEST" ] || exit 1\n'
-        '  d=.; while [ $# -gt 0 ]; do [ "$1" = "-D" ] && d="$2"; shift; done\n'
-        '  mkdir -p "$d"; cp "$FAKE_MANIFEST" "$d/state_manifest.json"; exit 0\n'
-        "fi\n"
-        'if [ "$1 $2" = "release upload" ]; then touch "$FAKE_UPLOADED"; exit 0; fi\n'
-        "exit 2\n", encoding="utf-8", newline="\n")
-    for f in fake.iterdir():
-        f.chmod(0o755)
     env = {**os.environ, "STATE_TAG": "data-latest", "GITHUB_REPOSITORY": "o/r", "GH_TOKEN": "ghs_SECRETTOKEN",
            "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md"), "FAKE_LOG": str(tmp_path / "gh.log"),
-           "FAKE_MANIFEST": str(rel), "FAKE_UPLOADED": str(tmp_path / "uploaded"),
-           "FAKE_FAIL": "1" if fail_download else ""}
-    script = _step(BACKFILL, "Publish state")["run"]
+           "FAKE_DIR": str(fake), "FAKE_ASSETS": str(tmp_path / "assets.txt"), "FAKE_MANIFEST": str(rel),
+           "FAKE_UPLOADS": str(tmp_path / "uploads.txt"), "FAKE_FAIL": "1" if fail_download else "",
+           **(extra_env or {})}
     # Shell functions win over PATH lookup, so the real gh / python3 can never be reached (no network, no token).
     fb = fake.as_posix()
     script = (f'gh() {{ bash "{fb}/gh" "$@"; }}\npython3() {{ "{py}" "$@"; }}\n'
               'type gh | grep -q function || exit 99\n' + script)
     assert script.splitlines()[0].startswith("gh() {")
-    res = subprocess.run([bash, "-e", "-c", script], cwd=work, env=env, capture_output=True, text=True, timeout=60)
-    return res, (tmp_path / "uploaded").exists()
+    res = subprocess.run([bash, "-e", "-c", script], cwd=cwd, env=env, capture_output=True, text=True, timeout=60)
+    up = tmp_path / "uploads.txt"
+    uploads = up.read_text(encoding="utf-8").splitlines() if up.exists() else []
+    log = (tmp_path / "gh.log").read_text(encoding="utf-8") if (tmp_path / "gh.log").exists() else ""
+    assert "ghs_SECRETTOKEN" not in res.stdout + res.stderr + log
+    return res, uploads
 
 
-M1 = {"created_at_utc": "2026-12-01T23:00:00+00:00", "github_run_id": "1", "files": {"a": {"sha256": "x"}}}
-M2 = {**M1, "created_at_utc": "2026-12-02T01:30:00+00:00", "github_run_id": "2"}
+def _cas(tmp_path: Path, release_manifest: dict | None, restored: dict, now_asset: str = A1,
+         restored_asset: str = A1, fail_download: bool = False):
+    work = tmp_path / "w"
+    (work / "out").mkdir(parents=True)
+    (work / "base").mkdir()
+    (work / "out" / "radar_state.tar.gz").write_bytes(b"tar")
+    (work / "out" / "state_manifest.json").write_text("{}", encoding="utf-8")
+    (work / "base" / "state_manifest.json").write_text(json.dumps(restored, indent=1), encoding="utf-8")
+    (work / "base" / "restored_asset.txt").write_text(restored_asset + "\n", encoding="utf-8", newline="\n")
+    return _run_with_fake_gh(tmp_path, _step(BACKFILL, "Publish state")["run"], work, [now_asset],
+                             release_manifest, fail_download)
+
+
+def _uploaded_in_order(uploads: list[str]) -> bool:
+    return (len(uploads) == 2 and "out/radar_state.tar.gz" in uploads[0] and "state_manifest" not in uploads[0]
+            and "out/state_manifest.json" in uploads[1] and "radar_state" not in uploads[1]
+            and all("--clobber" in u for u in uploads))
 
 
 def test_cas_uploads_when_release_unchanged(tmp_path: Path) -> None:
-    res, uploaded = _cas(tmp_path, M1, M1)
-    assert res.returncode == 0 and uploaded, res.stderr
+    res, uploads = _cas(tmp_path, M1, M1)
+    assert res.returncode == 0 and _uploaded_in_order(uploads), (res.stderr, uploads)
 
 
-def test_cas_skips_when_daily_published_meanwhile(tmp_path: Path) -> None:
-    res, uploaded = _cas(tmp_path, M2, M1)
-    assert res.returncode == 0 and not uploaded
+@pytest.mark.parametrize("manifest, asset", [
+    (M2, A1),   # manifest changed
+    (M1, A2),   # a daily died between the archive and the manifest: same manifest, new archive
+    (M1, ""),   # archive missing from the release
+    (M2, A2)])  # a daily published both
+def test_cas_skips_when_release_changed(tmp_path: Path, manifest, asset) -> None:
+    res, uploads = _cas(tmp_path, manifest, M1, now_asset=asset)
+    assert res.returncode == 0 and uploads == [], (res.stderr, uploads)
     assert "::warning::" in res.stdout
     assert "NÃO publicado" in (tmp_path / "summary.md").read_text(encoding="utf-8")
 
 
 def test_cas_download_failure_never_uploads(tmp_path: Path) -> None:
-    res, uploaded = _cas(tmp_path, M1, M1, fail_download=True)
-    assert res.returncode != 0 and not uploaded
+    res, uploads = _cas(tmp_path, M1, M1, fail_download=True)
+    assert res.returncode != 0 and uploads == []
 
 
 def test_cas_key_order_and_whitespace_do_not_matter(tmp_path: Path) -> None:
-    res, uploaded = _cas(tmp_path, dict(reversed(list(M1.items()))), M1)
-    assert res.returncode == 0 and uploaded
+    res, uploads = _cas(tmp_path, dict(reversed(list(M1.items()))), M1)
+    assert res.returncode == 0 and _uploaded_in_order(uploads)
 
 
 def test_cas_step_shape() -> None:
     run = _step(BACKFILL, "Publish state")["run"]
     assert run.index("release download") < run.index("release upload")
-    assert "-p state_manifest.json" in run and "base/restored_manifest.json" in run
-    up = next(s for s in BACKFILL["jobs"]["backfill"]["steps"] if s.get("name", "").startswith("Upload restored"))
-    assert up["with"]["path"] == "${{ runner.temp }}/restored_manifest.json"
+    assert run.index("gh api") < run.index("release upload")
+    assert "-p state_manifest.json" in run and "base/state_manifest.json" in run and "base/restored_asset.txt" in run
+    up = _step(BACKFILL, "Upload what was restored")
+    assert up["with"]["name"] == "restored-manifest"
+    assert up["with"]["path"].splitlines() == ["${{ runner.temp }}/cas/state_manifest.json",
+                                          "${{ runner.temp }}/cas/restored_asset.txt"]
     dl = [s for s in BACKFILL["jobs"]["publish"]["steps"] if s.get("uses", "").startswith("actions/download")]
-    assert {s["with"]["name"] for s in dl} == {"state", "restored-manifest"}
+    assert {s["with"]["name"]: s["with"]["path"] for s in dl} == {"state": "out", "restored-manifest": "base"}
+
+
+def _restore(tmp_path: Path, assets: list[str], fail_download: bool = False):
+    script = _step(BACKFILL, "Restore state")["run"]
+    cut = script.index("python scripts/state.py unpack")
+    script = script[:cut] + "echo RESTORE_OK\n"     # unpack/verify are covered by test_state.py
+    return _run_with_fake_gh(tmp_path, script, tmp_path, assets, M1, fail_download,
+                             {"RUNNER_TEMP": str(tmp_path / "rt")})
+
+
+def test_restore_records_asset_identity_and_release_manifest(tmp_path: Path) -> None:
+    res, uploads = _restore(tmp_path, [A1, A1])
+    assert res.returncode == 0 and "RESTORE_OK" in res.stdout, res.stderr
+    cas = tmp_path / "rt" / "cas"
+    assert (cas / "restored_asset.txt").read_text(encoding="utf-8").strip() == A1
+    assert json.loads((cas / "state_manifest.json").read_text(encoding="utf-8")) == M1
+    assert (tmp_path / "rt" / "state" / "radar_state.tar.gz").exists() and uploads == []
+
+
+@pytest.mark.parametrize("assets", [[A1, A2], ["", A1], ["", ""], [A1, ""]])
+def test_restore_fails_if_archive_changed_or_missing(tmp_path: Path, assets) -> None:
+    res, _ = _restore(tmp_path, assets)
+    assert res.returncode != 0 and "RESTORE_OK" not in res.stdout
+    assert not (tmp_path / "rt" / "cas" / "restored_asset.txt").exists()
+
+
+def test_restore_download_failure_is_an_error(tmp_path: Path) -> None:
+    res, _ = _restore(tmp_path, [A1, A1], fail_download=True)
+    assert res.returncode != 0 and "::error::" in res.stdout
+
+
+@pytest.mark.parametrize("green", ["true", "false"])
+def test_daily_publish_uploads_archives_first_manifest_last(tmp_path: Path, green: str) -> None:
+    """daily.yml: tar (+ green, only when GREEN=true) in one call, state_manifest.json alone and last."""
+    work = tmp_path / "w" / "out"
+    work.mkdir(parents=True)
+    (work / "radar_state.tar.gz").write_bytes(b"tar")
+    (work / "state_manifest.json").write_text("{}", encoding="utf-8")
+    res, uploads = _run_with_fake_gh(tmp_path, _step(DAILY, "Publish state")["run"], tmp_path / "w", [A1], M1,
+                                     extra_env={"GREEN": green})
+    assert res.returncode == 0 and len(uploads) == 2, (res.stderr, uploads)
+    assert "out/radar_state.tar.gz" in uploads[0] and "state_manifest" not in uploads[0]
+    assert ("out/radar_state_green.tar.gz" in uploads[0]) is (green == "true")
+    assert "out/state_manifest.json" in uploads[1] and "radar_state" not in uploads[1]
+    assert all("--clobber" in u for u in uploads)

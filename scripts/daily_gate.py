@@ -73,7 +73,8 @@ def _get(url: str, headers: dict[str, str] | None = None) -> bytes | None:
                 return None
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             logger.warning("GET %s falhou: %s", url.split("?")[0], type(e).__name__)
-        time.sleep(2 ** attempt)
+        if attempt < RETRIES - 1:  # no pointless wait after the last attempt
+            time.sleep(2 ** attempt)
     return None
 
 
