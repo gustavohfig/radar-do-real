@@ -74,11 +74,13 @@ from ingestion.common import (
     write_immutable_json,
 )
 from ingestion.news_common import (
+    ITEM_ERRORS,
     LOG_TABLE,
     BadUrlError,
     ConnFactory,
     QueryFailures,
     canonical_json,
+    check_bad_item_share,
     conn_factory,
     ensure_tables,
     html_to_text,
@@ -146,6 +148,7 @@ class WindowStats:
     truncated: bool
     news: UpsertCounts
     hits: UpsertCounts
+    skipped: int = 0  # items skipped (bad URL or malformed), logged as WARNING
 
 
 def window_bounds_utc(day: date) -> tuple[datetime, datetime]:
@@ -247,16 +250,20 @@ def build_row(rec: dict[str, Any], query: NewsQuery) -> dict[str, Any]:
 
 
 def build_rows(records: list[dict[str, Any]], query: NewsQuery, day: date) -> list[dict[str, Any]]:
-    """Rows for every item. An unusable URL skips that item (logged); any other bad item
-    (missing link/title/pubDate) fails the window with context."""
-    rows = []
+    """Rows for every usable item. An unusable URL or a malformed item (missing link/title/pubDate,
+    pubDate that does not parse) is skipped with a WARNING; the window fails only when most items are
+    malformed (news_common.check_bad_item_share)."""
+    rows, malformed = [], 0
     for idx, rec in enumerate(records):
         try:
             rows.append(build_row(rec, query))
         except BadUrlError as exc:
             logger.warning("%s %s item #%d skipped (bad URL): %s", query.query_id, day, idx, exc)
-        except (KeyError, ValueError, TypeError) as exc:
-            raise ValueError(f"{query.query_id} {day} item #{idx} {str(rec)[:200]}: {exc}") from exc
+        except ITEM_ERRORS as exc:
+            malformed += 1
+            logger.warning("%s %s item #%d skipped (malformed: %s: %s): %s", query.query_id, day, idx,
+                           type(exc).__name__, exc, str(rec)[:200])
+    check_bad_item_share(len(records), malformed, f"{query.query_id} {day}")
     return rows
 
 
@@ -317,9 +324,10 @@ def ingest_window(connect: ConnFactory, session: requests.Session, query: NewsQu
             "item_count": len(records), "truncated": len(records) >= ITEM_CAP}]
     with connect() as con:
         news_c, hit_c, _ = load_batch(con, rows, hits, log, path, run_ts)
-    stats = WindowStats(query.query_id, day, len(records), len(records) >= ITEM_CAP, news_c, hit_c)
-    logger.info("%s %s: items=%d truncated=%s news=%s hits=%s", query.query_id, day,
-                len(records), stats.truncated, news_c, hit_c)
+    stats = WindowStats(query.query_id, day, len(records), len(records) >= ITEM_CAP, news_c, hit_c,
+                        skipped=len(records) - len(rows))
+    logger.info("%s %s: items=%d skipped=%d truncated=%s news=%s hits=%s", query.query_id, day,
+                len(records), stats.skipped, stats.truncated, news_c, hit_c)
     return stats
 
 
@@ -406,7 +414,8 @@ def main(argv: list[str] | None = None) -> int:
         news = sum((s.news for s in stats), UpsertCounts())
         hits = sum((s.hits for s in stats), UpsertCounts())
         print(f"query={qid} windows={len(stats)} truncated={sum(s.truncated for s in stats)} "
-              f"items={sum(s.items for s in stats)} news_inserted={news.inserted} news_updated={news.updated} "
+              f"items={sum(s.items for s in stats)} skipped={sum(s.skipped for s in stats)} "
+              f"news_inserted={news.inserted} news_updated={news.updated} "
               f"news_unchanged={news.unchanged} hits_inserted={hits.inserted} hits_unchanged={hits.unchanged}")
     for err in errors:
         print(f"FAILED: {err}")

@@ -87,12 +87,14 @@ from ingestion.common import (
     write_immutable_json,
 )
 from ingestion.news_common import (
+    ITEM_ERRORS,
     LOG_TABLE,
     BadUrlError,
     ConnFactory,
     Deadline,
     QueryFailures,
     canonical_json,
+    check_bad_item_share,
     conn_factory,
     ensure_tables,
     load_batch,
@@ -326,9 +328,12 @@ def parse_seendate(raw: str) -> datetime:
 
 
 def build_row(art: dict[str, Any], query: GdeltQuery) -> dict[str, Any]:
-    """Typed bronze.news row for one GDELT article (BadUrlError if the URL is unusable)."""
+    """Typed bronze.news row for one GDELT article (BadUrlError if the URL is unusable; ValueError,
+    KeyError or TypeError if the article is malformed)."""
+    if not isinstance(art, dict):
+        raise TypeError(f"article is a {type(art).__name__}, not an object")
     url, title, seen = art["url"], (art.get("title") or "").strip(), art["seendate"]
-    if not url or not title:
+    if not isinstance(url, str) or not url.strip() or not title:
         raise ValueError("article without url/title")
     try:
         url_norm = normalize_url(url)
@@ -355,16 +360,20 @@ def build_row(art: dict[str, Any], query: GdeltQuery) -> dict[str, Any]:
 
 
 def build_rows(arts: list[dict[str, Any]], query: GdeltQuery, start: datetime) -> list[dict[str, Any]]:
-    """Rows for every article. An unusable URL skips that article (logged); any other bad
-    article fails the window with context."""
-    rows = []
+    """Rows for every usable article. An unusable URL or a malformed article (empty/missing url or title,
+    bad seendate, not an object) is skipped with a WARNING (count = items - rows, WindowStats.skipped);
+    the window fails only when most articles are malformed (news_common.check_bad_item_share)."""
+    rows, malformed = [], 0
     for idx, art in enumerate(arts):
         try:
             rows.append(build_row(art, query))
         except BadUrlError as exc:
             logger.warning("%s %s article #%d skipped (bad URL): %s", query.query_id, start, idx, exc)
-        except (KeyError, ValueError, TypeError) as exc:
-            raise ValueError(f"{query.query_id} {start:%Y-%m-%d %H:%M} article #{idx} {str(art)[:200]}: {exc}") from exc
+        except ITEM_ERRORS as exc:
+            malformed += 1
+            logger.warning("%s %s article #%d skipped (malformed: %s: %s): %s", query.query_id,
+                           f"{start:%Y-%m-%d %H:%M}", idx, type(exc).__name__, exc, str(art)[:200])
+    check_bad_item_share(len(arts), malformed, f"{query.query_id} {start:%Y-%m-%d %H:%M}")
     return rows
 
 
@@ -407,7 +416,12 @@ def covered_start(arts: list[dict[str, Any]], start: datetime) -> datetime:
     """Oldest instant really covered: on a truncated window, the oldest seendate returned."""
     if len(arts) < MAX_RECORDS:
         return start
-    seen = [parse_seendate(a["seendate"]) for a in arts if a.get("seendate")]
+    seen = []
+    for a in arts:  # malformed articles are skipped by build_rows: ignore their seendate here too
+        try:
+            seen.append(parse_seendate(a["seendate"]))
+        except ITEM_ERRORS:
+            continue
     return max(start, min(seen)) if seen else start
 
 
@@ -843,7 +857,8 @@ def main(argv: list[str] | None = None) -> int:
         news = sum((s.news for s in stats), UpsertCounts())
         hits = sum((s.hits for s in stats), UpsertCounts())
         print(f"query={qid} windows={len(stats)} truncated={sum(s.truncated for s in stats)} "
-              f"items={sum(s.items for s in stats)} news_inserted={news.inserted} news_updated={news.updated} "
+              f"items={sum(s.items for s in stats)} skipped={sum(s.skipped for s in stats)} "
+              f"news_inserted={news.inserted} news_updated={news.updated} "
               f"news_unchanged={news.unchanged} hits_inserted={hits.inserted} hits_unchanged={hits.unchanged}")
     if deadline.expired():
         warnings.append("time budget spent; the next run resumes from the fetch log")

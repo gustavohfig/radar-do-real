@@ -201,6 +201,24 @@ class BadUrlError(ValueError):
     """An item whose URL cannot be normalized (empty host, malformed port): it is skipped."""
 
 
+# Per-item validation: one malformed item (empty/missing title or URL, bad date, not an object) is skipped
+# with a WARNING instead of failing the window. Otherwise the same item fails the same window on every run
+# and the query is stuck for good (GDELT backfill, dec/2026: one article with title '' blocked gd_br_mercado).
+# Strictness stays where it protects integrity: a body that is not the expected document fails the window
+# (parse_body / parse_items), and so does a window where most items are malformed (a format change, not
+# one bad record): more than MAX_BAD_ITEM_SHARE of the items, with at least MIN_ITEMS_FOR_BAD_SHARE items.
+MAX_BAD_ITEM_SHARE = 0.5
+MIN_ITEMS_FOR_BAD_SHARE = 5
+ITEM_ERRORS = (KeyError, ValueError, TypeError, AttributeError)
+
+
+def check_bad_item_share(n_items: int, n_bad: int, what: str) -> None:
+    """Raise ValueError when malformed items look like a format change rather than a few bad records."""
+    if n_items >= MIN_ITEMS_FOR_BAD_SHARE and n_bad > MAX_BAD_ITEM_SHARE * n_items:
+        raise ValueError(f"{what}: {n_bad} of {n_items} items malformed (> {MAX_BAD_ITEM_SHARE:.0%}); "
+                         "the response format probably changed")
+
+
 class QueryFailures(RuntimeError):
     """Some queries failed while the others were committed.
 

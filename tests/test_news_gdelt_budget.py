@@ -284,12 +284,14 @@ def test_bad_url_article_is_skipped_not_fatal(env):
     assert n(con, "bronze.news") == 1
 
 
-def test_article_without_title_still_fails_the_window(env):
+def test_article_without_title_is_skipped_and_window_logged(env):
     con, state = env
-    state["answer"] = lambda p: body(art("https://x.com/ok", title=""))
-    with pytest.raises(g.QueryFailures) as exc:
-        g.run(con, ["gd_br_mercado"], deadline=Deadline(None))
-    assert exc.value.real
+    state["answer"] = lambda p: body(art("https://x.com/ok"), art("https://x.com/empty", title=""))
+    out = g.run(con, ["gd_br_mercado"], deadline=Deadline(None))  # no QueryFailures any more
+    assert out and all(st.items == 2 and st.skipped == 1 for st in out)
+    assert n(con, "bronze.news") == 1
+    assert con.execute("select count(*), min(item_count), bool_or(truncated) from bronze.news_fetch_log"
+                       ).fetchone() == (len(out), 2, False)  # the window is logged: not re-read forever
 
 
 def test_bronze_is_written_before_parse_error(env, tmp_path):

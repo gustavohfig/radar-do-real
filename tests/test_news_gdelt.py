@@ -105,11 +105,12 @@ def test_build_row_and_rows():
     assert row["title"] == "Copom" and row["description"] is None
     assert row["published_at_utc"] == datetime(2026, 11, 20, 10, 15) and row["published_precision"] == "datetime"
     assert row["language"] == "Portuguese" and row["source_country"] == "Brazil"
-    with pytest.raises(ValueError, match="article #1"):
-        g.build_rows([art("https://x.com/a"), art("https://x.com/b", title="")],
-                     g.QUERIES["gd_br_mercado"], datetime(2026, 11, 20))
-    with pytest.raises(ValueError, match="article #0"):
-        g.build_rows([{"url": "https://x.com/a", "title": "t"}], g.QUERIES["gd_br_mercado"], datetime(2026, 11, 20))
+    # a malformed article (empty title, missing seendate) is skipped, not fatal (dec/2026 backfill bug)
+    rows = g.build_rows([art("https://x.com/a"), art("https://x.com/b", title="")],
+                        g.QUERIES["gd_br_mercado"], datetime(2026, 11, 20))
+    assert [r["url"] for r in rows] == ["https://x.com/a"]
+    assert g.build_rows([{"url": "https://x.com/a", "title": "t"}], g.QUERIES["gd_br_mercado"],
+                        datetime(2026, 11, 20)) == []
 
 
 # ---- windows ---------------------------------------------------------------------

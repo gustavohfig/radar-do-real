@@ -211,11 +211,14 @@ def test_build_row_without_source_element():
 
 
 @pytest.mark.parametrize("missing", ["link", "title", "pubDate"])
-def test_build_rows_bad_item_fails_window_with_context(missing):
-    rec = rec_of(item(LINK_A))
-    rec[missing] = None
-    with pytest.raises(ValueError, match=r"pt_cambio 2026-11-20 item #0"):
-        g.build_rows([rec], Q1, date(2026, 11, 20))
+def test_build_rows_bad_item_is_skipped_with_context(missing, caplog):
+    bad = rec_of(item(LINK_A))
+    bad[missing] = None
+    good = rec_of(item(LINK_B))
+    with caplog.at_level("WARNING"):
+        rows = g.build_rows([bad, good], Q1, date(2026, 11, 20))
+    assert [r["url"] for r in rows] == [LINK_B]
+    assert "pt_cambio 2026-11-20 item #0 skipped (malformed" in caplog.text
 
 
 # ---- ingest_window / run (fake HTTP, in-memory DB) --------------------------------
@@ -362,3 +365,36 @@ def _null(con):
 
 def test_news_id_from_link_without_oc_matches():
     assert normalize_url(LINK_A) == normalize_url(LINK_A.replace("?oc=5", ""))
+
+
+# ---- malformed items: skipped unless most of the window is bad (dec/2026) ------------------------
+
+def test_window_with_one_malformed_item_is_kept_and_counted(env):
+    con, bodies, _ = env
+    day = date(2026, 11, 20)
+    bad = item("https://news.google.com/rss/articles/CBMiCCC?oc=5", pub="not a date")
+    bodies[("pt-BR", g.search_text(Q1, day))] = feed(item(LINK_A), bad, item(LINK_B))
+    s = g.ingest_window(lambda: _null(con), None, Q1, day)
+    assert (s.items, s.skipped, s.news.inserted, s.truncated) == (3, 1, 2, False)
+    assert counts(con) == [2, 2, 1]
+    assert con.execute("select item_count from bronze.news_fetch_log").fetchone() == (3,)
+
+
+def test_window_with_most_items_malformed_fails_and_is_not_logged(env):
+    con, bodies, _ = env
+    day = date(2026, 11, 20)
+    bads = [item(f"https://news.google.com/rss/articles/CBMi{i}?oc=5", pub="garbage") for i in range(4)]
+    bodies[("pt-BR", g.search_text(Q1, day))] = feed(item(LINK_A), *bads)  # 4 of 5 malformed
+    with pytest.raises(ValueError, match="4 of 5 items malformed"):
+        g.ingest_window(lambda: _null(con), None, Q1, day)
+    assert counts(con) == [0, 0, 0]
+
+
+def test_google_cli_prints_skipped(monkeypatch, tmp_path, capsys):
+    from ingestion.bronze_upsert import UpsertCounts
+    stats = [g.WindowStats("pt_cambio", date(2026, 11, 20), 3, False, UpsertCounts(inserted=2),
+                           UpsertCounts(inserted=2), skipped=1)]
+    monkeypatch.setattr(g, "run", lambda *a, **k: stats)
+    code = g.main(["--db", str(tmp_path / "t.duckdb"), "--queries", "pt_cambio"])
+    out = capsys.readouterr().out
+    assert code == 0 and "query=pt_cambio windows=1 truncated=0 items=3 skipped=1 news_inserted=2" in out
