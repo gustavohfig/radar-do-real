@@ -1,0 +1,152 @@
+{
+  "schema_version": 1,
+  "generated_at_utc": "2026-12-19T01:34:14Z",
+  "as_of_date": "2026-12-18",
+  "ptax_sell": 5.6807,
+  "horizons": {
+    "1": {
+      "horizon": 1,
+      "as_of_date": "2026-12-18",
+      "target_date": "2026-12-21",
+      "model_version": "lgbm_df88c045d82e",
+      "prob_up": 0.463597,
+      "prob_down": 0.536403,
+      "pred_up": false,
+      "pred_label": "queda do USD",
+      "base_rate_train": 0.501751,
+      "baseline_pred_up": true,
+      "prob_up_logistic": 0.500374,
+      "ptax_sell": 5.6807,
+      "n_train": 4853,
+      "train_last_date": "2026-12-17",
+      "created_at_utc": "2026-12-19T01:34:10Z",
+      "is_retroactive": false,
+      "model_matches_backtest": true,
+      "feature_diff": {
+        "extra": [],
+        "missing": []
+      },
+      "explanation": {
+        "headline": "Previsão de queda do dólar para 21/12/2026 com probabilidade de 53,6%",
+        "text": "A previsão para a data de 21/12/2026 aponta para queda do dólar, com probabilidade de 53,6% de queda. O principal fator que influenciou essa direção foi a variação do dólar (PTAX) no último dia útil, com valor de -0,79%, que puxou o dólar para baixo. Além disso, a distância do dólar para a sua média do último mês, com o valor de -0,78%, o índice de medo da bolsa americana (VIX), de 20,38, e o juro real esperado (Selic menos a inflação esperada), em 8,55% ao ano, também contribuíram para a queda. As notícias recentes abordaram temas como a manutenção da taxa básica de juros pelo Banco Central, a pressão fiscal, a ata do Copom defendendo juros altos e o fluxo cambial positivo.",
+        "drivers": [
+          {
+            "feature": "fx_ret_1d",
+            "label": "Variação do dólar (PTAX) no último dia útil",
+            "valor": "-0,79%",
+            "efeito": "queda",
+            "weight": "24%"
+          },
+          {
+            "feature": "fx_dist_ma21",
+            "label": "Distância do dólar para a sua média do último mês",
+            "valor": "-0,78%",
+            "efeito": "queda",
+            "weight": "14%"
+          },
+          {
+            "feature": "vix",
+            "label": "Índice de medo da bolsa americana (VIX)",
+            "valor": "20,38",
+            "efeito": "queda",
+            "weight": "13%"
+          },
+          {
+            "feature": "real_rate_exante",
+            "label": "Juro real esperado (Selic menos a inflação esperada)",
+            "valor": "8,55% ao ano",
+            "efeito": "queda",
+            "weight": "7%"
+          }
+        ],
+        "news_refs": [
+          "b0befa75dd140966934f7256515c6e96",
+          "1f3f27620c79625fbe2da94fc2774fdb",
+          "44631ae6e589d738fa4ba4926674e095",
+          "2122fcb9eb86ecb4b82619484caac7fa",
+          "455f41169336399c778f6562b83ae400"
+        ],
+        "caveat": "Isto é uma estimativa de probabilidade, não uma certeza nem uma recomendação de investimento. No teste histórico de 02/01/2012 a 25/11/2026 (3731 dias), o modelo acertou a direção em 51,3% das vezes e não superou com folga a melhor referência simples: o palpite fixo de 50% (cara ou coroa).",
+        "provider": "gemini",
+        "model": "gemini-3.5-flash-lite",
+        "grounded": true,
+        "fallback_used": false,
+        "prompt_version": "explain_v1",
+        "model_version": "lgbm_df88c045d82e",
+        "created_at_utc": "2026-12-19T01:34:12Z"
+      }
+    },
+    "5": {
+      "horizon": 5,
+      "as_of_date": "2026-12-18",
+      "target_date": "2026-12-28",
+      "model_version": "lgbm_2eb3b9376ab7",
+      "prob_up": 0.508367,
+      "prob_down": 0.491633,
+      "pred_up": true,
+      "pred_label": "alta do USD",
+      "base_rate_train": 0.514127,
+      "baseline_pred_up": true,
+      "prob_up_logistic": 0.537594,
+      "ptax_sell": 5.6807,
+      "n_train": 4849,
+      "train_last_date": "2026-12-11",
+      "created_at_utc": "2026-12-19T01:34:10Z",
+      "is_retroactive": false,
+      "model_matches_backtest": true,
+      "feature_diff": {
+        "extra": [],
+        "missing": []
+      },
+      "explanation": {
+        "headline": "Previsão de alta do dólar com 50,8% para 28/12/2026",
+        "text": "A previsão é de alta do dólar para a data de 28/12/2026, com uma probabilidade de 50,8% alta. Entre os principais fatores que influenciam, o Juro real esperado (Selic menos a inflação esperada) com 8,55% ao ano puxa o dólar para queda, enquanto a Variação do VIX em 5 dias com -5,85 pontos puxa o dólar para alta. Além disso, a Diferença entre a Selic e os juros de 2 anos dos EUA com 9,08 pontos percentuais puxa o dólar para queda e a Inflação (IPCA) acumulada em 12 meses com 4,82% puxa o dólar para queda. As notícias recentes abordam a manutenção da taxa de juros pelo Banco Central, o fechamento do dólar influenciado por pressão fiscal e expectativa externa, a ata do Copom sobre juros altos, as perspectivas para o câmbio em 2027 e o fluxo cambial positivo em 2026.",
+        "drivers": [
+          {
+            "feature": "real_rate_exante",
+            "label": "Juro real esperado (Selic menos a inflação esperada)",
+            "valor": "8,55% ao ano",
+            "efeito": "queda",
+            "weight": "14%"
+          },
+          {
+            "feature": "vix_chg_5d",
+            "label": "Variação do VIX em 5 dias",
+            "valor": "-5,85 pontos",
+            "efeito": "alta",
+            "weight": "12%"
+          },
+          {
+            "feature": "diff_selic_dgs2",
+            "label": "Diferença entre a Selic e os juros de 2 anos dos EUA",
+            "valor": "9,08 pontos percentuais",
+            "efeito": "queda",
+            "weight": "9%"
+          },
+          {
+            "feature": "ipca_12m_pct",
+            "label": "Inflação (IPCA) acumulada em 12 meses",
+            "valor": "4,82%",
+            "efeito": "queda",
+            "weight": "8%"
+          }
+        ],
+        "news_refs": [
+          "b0befa75dd140966934f7256515c6e96",
+          "1f3f27620c79625fbe2da94fc2774fdb",
+          "44631ae6e589d738fa4ba4926674e095",
+          "2122fcb9eb86ecb4b82619484caac7fa",
+          "455f41169336399c778f6562b83ae400"
+        ],
+        "caveat": "Isto é uma estimativa de probabilidade, não uma certeza nem uma recomendação de investimento. No teste histórico de 02/01/2012 a 18/11/2026 (3727 dias), o modelo acertou a direção em 49,0% das vezes e ficou pior, nas probabilidades, que a melhor referência simples: o palpite fixo de 50% (cara ou coroa).",
+        "provider": "gemini",
+        "model": "gemini-3.5-flash-lite",
+        "grounded": true,
+        "fallback_used": false,
+        "prompt_version": "explain_v1",
+        "model_version": "lgbm_2eb3b9376ab7",
+        "created_at_utc": "2026-12-19T01:34:14Z"
+      }
+    }
+  }
+}
