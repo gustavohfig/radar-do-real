@@ -1,0 +1,150 @@
+{
+  "schema_version": 1,
+  "generated_at_utc": "2026-12-26T02:35:00Z",
+  "as_of_date": "2026-12-24",
+  "ptax_sell": 5.6779,
+  "horizons": {
+    "1": {
+      "horizon": 1,
+      "as_of_date": "2026-12-24",
+      "target_date": "2026-12-28",
+      "model_version": "lgbm_70b4361859f4",
+      "prob_up": 0.498493,
+      "prob_down": 0.501507,
+      "pred_up": false,
+      "pred_label": "queda do USD",
+      "base_rate_train": 0.501544,
+      "baseline_pred_up": true,
+      "prob_up_logistic": 0.500275,
+      "ptax_sell": 5.6779,
+      "n_train": 4857,
+      "train_last_date": "2026-12-23",
+      "created_at_utc": "2026-12-24T17:34:16Z",
+      "is_retroactive": false,
+      "model_matches_backtest": true,
+      "feature_diff": {
+        "extra": [],
+        "missing": []
+      },
+      "explanation": {
+        "headline": "Previsão de queda do dólar com 50,2% de probabilidade para 28/12/2026",
+        "text": "A previsão para 28/12/2026 aponta para uma queda do dólar com 50,2% de probabilidade. Entre os fatores que pesam na conta, o Juro real esperado (Selic menos a inflação esperada) está em 8,55% ao ano e puxa o dólar para baixo, enquanto a Variação do dólar (PTAX) no último dia útil ficou em +0,37% e puxa o dólar para cima. Além disso, a Distância do dólar para a sua média do último mês está em -0,06% puxando para baixo, e a Variação das ações brasileiras em Nova York (EWZ) no último pregão registrou +0,96% puxando para cima. As notícias recentes destacam que dados de inflação e crescimento reforçam apostas em alta de juros pelo Fed, e que o fluxo cambial total em dezembro até o dia 18 ficou negativo.",
+        "drivers": [
+          {
+            "feature": "real_rate_exante",
+            "label": "Juro real esperado (Selic menos a inflação esperada)",
+            "valor": "8,55% ao ano",
+            "efeito": "queda",
+            "weight": "11%"
+          },
+          {
+            "feature": "fx_ret_1d",
+            "label": "Variação do dólar (PTAX) no último dia útil",
+            "valor": "+0,37%",
+            "efeito": "alta",
+            "weight": "9%"
+          },
+          {
+            "feature": "fx_dist_ma21",
+            "label": "Distância do dólar para a sua média do último mês",
+            "valor": "-0,06%",
+            "efeito": "queda",
+            "weight": "8%"
+          },
+          {
+            "feature": "ewz_ret_1d",
+            "label": "Variação das ações brasileiras em Nova York (EWZ) no último pregão",
+            "valor": "+0,96%",
+            "efeito": "alta",
+            "weight": "7%"
+          }
+        ],
+        "news_refs": [
+          "14be5defda83a18d9c7ec13d21b1fcb9",
+          "15ef51a37ebdafe678aaab1633cc34b8",
+          "9bee2aa1b706060e7e721b3ce257a41e"
+        ],
+        "caveat": "Isto é uma estimativa de probabilidade, não uma certeza nem uma recomendação de investimento. No teste histórico de 02/01/2012 a 25/11/2026 (3731 dias), o modelo acertou a direção em 51,3% das vezes e não superou com folga a melhor referência simples: o palpite fixo de 50% (cara ou coroa).",
+        "provider": "gemini",
+        "model": "gemini-3.5-flash-lite",
+        "grounded": true,
+        "fallback_used": false,
+        "prompt_version": "explain_v1",
+        "model_version": "lgbm_70b4361859f4",
+        "created_at_utc": "2026-12-26T02:34:59Z"
+      }
+    },
+    "5": {
+      "horizon": 5,
+      "as_of_date": "2026-12-24",
+      "target_date": "2027-01-05",
+      "model_version": "lgbm_58ea5c1da642",
+      "prob_up": 0.502743,
+      "prob_down": 0.497257,
+      "pred_up": true,
+      "pred_label": "alta do USD",
+      "base_rate_train": 0.513703,
+      "baseline_pred_up": true,
+      "prob_up_logistic": 0.648661,
+      "ptax_sell": 5.6779,
+      "n_train": 4853,
+      "train_last_date": "2026-12-17",
+      "created_at_utc": "2026-12-24T17:34:16Z",
+      "is_retroactive": false,
+      "model_matches_backtest": true,
+      "feature_diff": {
+        "extra": [],
+        "missing": []
+      },
+      "explanation": {
+        "headline": "Previsão de alta do dólar com 50,3% de probabilidade para 05/01/2027",
+        "text": "A previsão é de alta do dólar para a data 05/01/2027, com uma probabilidade de 50,3% de alta. Entre os principais fatores, o Juro real esperado (Selic menos a inflação esperada) ficou em 8,55% ao ano puxando para queda, enquanto a Variação do VIX em 5 dias registrou -8,09 pontos puxando para alta. Além disso, a Diferença entre a Selic e os juros de 2 anos dos EUA marcou 8,89 pontos percentuais puxando para queda, e a Inflação (IPCA) do último mês divulgado atingiu 0,36% puxando para alta. As notícias recentes destacam o impacto das apostas em juros altos nos Estados Unidos e dados de inflação que influenciam o câmbio.",
+        "drivers": [
+          {
+            "feature": "real_rate_exante",
+            "label": "Juro real esperado (Selic menos a inflação esperada)",
+            "valor": "8,55% ao ano",
+            "efeito": "queda",
+            "weight": "18%"
+          },
+          {
+            "feature": "vix_chg_5d",
+            "label": "Variação do VIX em 5 dias",
+            "valor": "-8,09 pontos",
+            "efeito": "alta",
+            "weight": "14%"
+          },
+          {
+            "feature": "diff_selic_dgs2",
+            "label": "Diferença entre a Selic e os juros de 2 anos dos EUA",
+            "valor": "8,89 pontos percentuais",
+            "efeito": "queda",
+            "weight": "11%"
+          },
+          {
+            "feature": "ipca_mom_pct",
+            "label": "Inflação (IPCA) do último mês divulgado",
+            "valor": "0,36%",
+            "efeito": "alta",
+            "weight": "8%"
+          }
+        ],
+        "news_refs": [
+          "14be5defda83a18d9c7ec13d21b1fcb9",
+          "15ef51a37ebdafe678aaab1633cc34b8",
+          "3fac1f22574884ac7528eca8d31845a2",
+          "7addad33fcaa779e0eaee33fb4c74db7",
+          "9bee2aa1b706060e7e721b3ce257a41e"
+        ],
+        "caveat": "Isto é uma estimativa de probabilidade, não uma certeza nem uma recomendação de investimento. No teste histórico de 02/01/2012 a 18/11/2026 (3727 dias), o modelo acertou a direção em 49,0% das vezes e ficou pior, nas probabilidades, que a melhor referência simples: o palpite fixo de 50% (cara ou coroa).",
+        "provider": "gemini",
+        "model": "gemini-3.5-flash-lite",
+        "grounded": true,
+        "fallback_used": false,
+        "prompt_version": "explain_v1",
+        "model_version": "lgbm_58ea5c1da642",
+        "created_at_utc": "2026-12-26T02:35:00Z"
+      }
+    }
+  }
+}

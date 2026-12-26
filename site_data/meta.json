@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "exported_at_utc": "2026-12-26T02:35:02Z",
+  "content_sha256": "8573c23a6e00922921b3340d6d18093d463f96b5abfd3cfb996b0e4af81af8d6",
+  "files": {
+    "latest.json": {
+      "sha256": "f601eabaee6e12f0f830f1fd7879d592f5646dad5db283f65ded7602b030801b",
+      "bytes": 6665,
+      "rows": null
+    },
+    "history.parquet": {
+      "sha256": "b249bf45e9977859ac4d8671420d6cb0cd8bd143bf61c12107e20d8054b399fc",
+      "bytes": 19996,
+      "rows": 46
+    },
+    "ptax.parquet": {
+      "sha256": "f8a60c1f48b9136e8be09ccedecaac791bf18b27036b9f70f130bf116c589ffb",
+      "bytes": 15054,
+      "rows": 752
+    },
+    "backtest.json": {
+      "sha256": "827688eb1720f6480019325b0b0b31234fd86539a9752392e09f8ac7dec7d11f",
+      "bytes": 18329,
+      "rows": null
+    },
+    "news.parquet": {
+      "sha256": "cf6e8e0d74ca96fde203637201ddf8177a33143d2e693e553619fdc38c3f19c5",
+      "bytes": 73663,
+      "rows": 200
+    }
+  },
+  "sources": {
+    "ptax_last_date": "2026-12-24",
+    "gold_last_date": "2026-12-24",
+    "bcb_sgs_loaded_at_utc": "2026-12-26T02:23:07Z",
+    "focus_loaded_at_utc": "2026-12-22T03:24:10Z",
+    "fred_loaded_at_utc": "2026-12-24T17:22:33Z",
+    "yahoo_loaded_at_utc": "2026-12-26T02:25:21Z",
+    "news_last_published_utc": "2026-12-26T02:23:51Z",
+    "news_loaded_at_utc": "2026-12-26T02:26:01Z",
+    "labels_last_utc": "2026-12-26T02:34:53Z",
+    "predictions_last_utc": "2026-12-24T17:34:16Z",
+    "outcomes_last_utc": "2026-12-24T17:34:16Z",
+    "backtest_run_date": "2026-11-27"
+  },
+  "counts": {
+    "news_bronze": 60060,
+    "news_labeled": 14411,
+    "predictions": 46,
+    "outcomes_resolved": 40,
+    "explanations": 40,
+    "gold_rows": 8132,
+    "history_current": 42,
+    "history_resolved_current": 36,
+    "history_live_resolved": 30,
+    "news_exported": 200,
+    "news_eligible": 11
+  }
+}
