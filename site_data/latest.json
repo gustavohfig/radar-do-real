@@ -1,0 +1,146 @@
+{
+  "schema_version": 1,
+  "generated_at_utc": "2026-12-29T18:24:11Z",
+  "as_of_date": "2026-12-29",
+  "ptax_sell": 5.6797,
+  "horizons": {
+    "1": {
+      "horizon": 1,
+      "as_of_date": "2026-12-29",
+      "target_date": "2026-12-30",
+      "model_version": "lgbm_34ee73e0b4e8",
+      "prob_up": 0.476348,
+      "prob_down": 0.523652,
+      "pred_up": false,
+      "pred_label": "queda do USD",
+      "base_rate_train": 0.501544,
+      "baseline_pred_up": true,
+      "prob_up_logistic": 0.500264,
+      "ptax_sell": 5.6797,
+      "n_train": 4859,
+      "train_last_date": "2026-12-28",
+      "created_at_utc": "2026-12-29T18:23:59Z",
+      "is_retroactive": false,
+      "model_matches_backtest": true,
+      "feature_diff": {
+        "extra": [],
+        "missing": []
+      },
+      "explanation": {
+        "headline": "Previsão de queda do dólar para 30/12/2026 com probabilidade de 52,4%",
+        "text": "A previsão para a data 30/12/2026 é de queda do dólar, com probabilidade de 52,4% de queda. Os principais fatores que influenciaram foram o juro real esperado (Selic menos a inflação esperada) com 8,54% ao ano puxando para baixo, o índice de medo da bolsa americana (VIX) em 15,43 puxando para cima, a variação do dólar (PTAX) no último dia útil em +0,19% puxando para cima, e a variação do petróleo Brent (último dado publicado) em -0,72% puxando para baixo. As notícias recentes abordaram o corte da Selic, o ciclo de queda de juros e o fluxo cambial negativo no Brasil em dezembro.",
+        "drivers": [
+          {
+            "feature": "real_rate_exante",
+            "label": "Juro real esperado (Selic menos a inflação esperada)",
+            "valor": "8,54% ao ano",
+            "efeito": "queda",
+            "weight": "19%"
+          },
+          {
+            "feature": "vix",
+            "label": "Índice de medo da bolsa americana (VIX)",
+            "valor": "15,43",
+            "efeito": "alta",
+            "weight": "11%"
+          },
+          {
+            "feature": "fx_ret_1d",
+            "label": "Variação do dólar (PTAX) no último dia útil",
+            "valor": "+0,19%",
+            "efeito": "alta",
+            "weight": "10%"
+          },
+          {
+            "feature": "brent_ret_1d",
+            "label": "Variação do petróleo Brent (último dado publicado)",
+            "valor": "-0,72%",
+            "efeito": "queda",
+            "weight": "8%"
+          }
+        ],
+        "news_refs": [
+          "9ff7bcd11557290f2da360bec1034fe5",
+          "057a3a268ea87ffffdcc1d67831af8ad"
+        ],
+        "caveat": "Isto é uma estimativa de probabilidade, não uma certeza nem uma recomendação de investimento. No teste histórico de 02/01/2012 a 25/11/2026 (3731 dias), o modelo acertou a direção em 51,3% das vezes e não superou com folga a melhor referência simples: o palpite fixo de 50% (cara ou coroa).",
+        "provider": "gemini",
+        "model": "gemini-3.5-flash-lite",
+        "grounded": true,
+        "fallback_used": false,
+        "prompt_version": "explain_v1",
+        "model_version": "lgbm_34ee73e0b4e8",
+        "created_at_utc": "2026-12-29T18:24:01Z"
+      }
+    },
+    "5": {
+      "horizon": 5,
+      "as_of_date": "2026-12-29",
+      "target_date": "2027-01-07",
+      "model_version": "lgbm_b6b2e78ef2ec",
+      "prob_up": 0.493077,
+      "prob_down": 0.506923,
+      "pred_up": false,
+      "pred_label": "queda do USD",
+      "base_rate_train": 0.513697,
+      "baseline_pred_up": true,
+      "prob_up_logistic": 0.529893,
+      "ptax_sell": 5.6797,
+      "n_train": 4855,
+      "train_last_date": "2026-12-21",
+      "created_at_utc": "2026-12-29T18:23:59Z",
+      "is_retroactive": false,
+      "model_matches_backtest": true,
+      "feature_diff": {
+        "extra": [],
+        "missing": []
+      },
+      "explanation": {
+        "headline": "Previsão de queda do dólar com 50,7% de probabilidade",
+        "text": "A previsão é de queda do dólar para a data de 07/01/2027, com probabilidade de 50,7% de queda. Os fatores que mais pesaram foram o Juro real esperado (Selic menos a inflação esperada) em 8,54% ao ano, que puxa para baixo, a Inclinação dos juros dos EUA (10 anos menos 2 anos) em 0,19 pontos percentuais, que puxa para cima, os Juros básicos dos EUA (Fed Funds) em 4,14% ao ano, que puxa para baixo, e a Distância entre o dólar previsto pelo Focus para o fim do ano e o dólar atual em -0,08%, que puxa para cima. As notícias recentes abordaram o corte da Selic, o ciclo de queda de juros e o fluxo cambial negativo no Brasil em dezembro.",
+        "drivers": [
+          {
+            "feature": "real_rate_exante",
+            "label": "Juro real esperado (Selic menos a inflação esperada)",
+            "valor": "8,54% ao ano",
+            "efeito": "queda",
+            "weight": "23%"
+          },
+          {
+            "feature": "us_slope_10y_2y",
+            "label": "Inclinação dos juros dos EUA (10 anos menos 2 anos)",
+            "valor": "0,19 pontos percentuais",
+            "efeito": "alta",
+            "weight": "9%"
+          },
+          {
+            "feature": "dff",
+            "label": "Juros básicos dos EUA (Fed Funds)",
+            "valor": "4,14% ao ano",
+            "efeito": "queda",
+            "weight": "7%"
+          },
+          {
+            "feature": "focus_fx_eoy_gap",
+            "label": "Distância entre o dólar previsto pelo Focus para o fim do ano e o dólar atual",
+            "valor": "-0,08%",
+            "efeito": "alta",
+            "weight": "7%"
+          }
+        ],
+        "news_refs": [
+          "9ff7bcd11557290f2da360bec1034fe5",
+          "057a3a268ea87ffffdcc1d67831af8ad"
+        ],
+        "caveat": "Isto é uma estimativa de probabilidade, não uma certeza nem uma recomendação de investimento. No teste histórico de 02/01/2012 a 18/11/2026 (3727 dias), o modelo acertou a direção em 49,0% das vezes e ficou pior, nas probabilidades, que a melhor referência simples: o palpite fixo de 50% (cara ou coroa).",
+        "provider": "gemini",
+        "model": "gemini-3.5-flash-lite",
+        "grounded": true,
+        "fallback_used": false,
+        "prompt_version": "explain_v1",
+        "model_version": "lgbm_b6b2e78ef2ec",
+        "created_at_utc": "2026-12-29T18:24:11Z"
+      }
+    }
+  }
+}
